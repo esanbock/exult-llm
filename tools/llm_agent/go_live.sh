@@ -14,6 +14,10 @@ FIFO=/tmp/exult_video.raw
 AFIFO=/tmp/exult_audio.pcm
 OVERLAY=/tmp/exult_overlay.txt
 FONT=/usr/share/fonts/liberation-fonts/LiberationSans-Regular.ttf
+# Overlay text size. 13 (was 26) since thinking mode streams far more text;
+# driver.py wraps to the same OVERLAY_FONTSIZE, so keep them in step.
+OVERLAY_FONTSIZE="${OVERLAY_FONTSIZE:-13}"
+OVERLAY_SPACING=$(( OVERLAY_FONTSIZE / 4 > 2 ? OVERLAY_FONTSIZE / 4 : 2 ))
 PORT=8090
 FPS=10
 SIZE=512x384
@@ -132,7 +136,7 @@ while kill -0 "$EXULT" 2>/dev/null; do
     -f rawvideo -pixel_format rgb24 -video_size "$SIZE" -framerate "$FPS" -i "$FIFO" \
     -thread_queue_size 4096 \
     -f s16le -ar 48000 -ac 2 -i "$AFIFO" \
-    -vf "pad=512:512:0:0:color=black,drawtext=fontfile=$FONT:textfile=$OVERLAY:reload=1:fontcolor=white:fontsize=26:line_spacing=6:x=10:y=392:box=1:boxcolor=black@0.6:boxborderw=8,format=yuv420p" \
+    -vf "pad=512:512:0:0:color=black,drawtext=fontfile=$FONT:textfile=$OVERLAY:reload=1:fontcolor=white:fontsize=$OVERLAY_FONTSIZE:line_spacing=$OVERLAY_SPACING:x=10:y=392:box=1:boxcolor=black@0.6:boxborderw=8,format=yuv420p" \
     -c:v libx264 -preset ultrafast -threads 4 -pix_fmt yuv420p -g $((FPS*2)) -r "$FPS" \
     -b:v 1000k -maxrate 1000k -bufsize 2000k \
     -c:a aac -b:a 128k -ar 48000 -ac 2 \

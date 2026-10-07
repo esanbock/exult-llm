@@ -5473,7 +5473,7 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         _FONT_PATH = os.environ.get(
             "OVERLAY_FONT",
             "/usr/share/fonts/liberation-fonts/LiberationSans-Regular.ttf")
-        _FONT_SIZE = int(os.environ.get("OVERLAY_FONTSIZE", "26"))
+        _FONT_SIZE = int(os.environ.get("OVERLAY_FONTSIZE", "13"))    # = go_live.sh
         _measure = None
         try:
             from PIL import ImageFont  # metrics only; no image is rendered
@@ -5500,13 +5500,17 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
             return out
 
         parts = []
+        # How many lines fit the text strip (y=392..512 in go_live.sh, minus
+        # the box border) at this font size; spacing matches go_live.sh.
+        _spacing = max(2, _FONT_SIZE // 4)
+        _max_lines = max(3, (512 - 392 - 8) // (_FONT_SIZE + _spacing))
         # Reasoning first (the "why"), up to 3 lines filling the frame width.
         if rsn:
             parts.extend(wrap_px(rsn, _PX_BUDGET, 3))
-        # If the model emitted raw thinking (reasoning models), show a line or
-        # two of it below the reasoning, prefixed so viewers can tell them apart.
+        # If the model emitted raw thinking (reasoning models), fill the rest
+        # of the strip with it, prefixed so viewers can tell them apart.
         if thk:
-            _room = max(0, 4 - len(parts))
+            _room = max(0, _max_lines - len(parts))
             if _room:
                 parts.extend(wrap_px("(thinking) " + thk, _PX_BUDGET, _room))
         text = "\n".join(parts) if parts else " "
