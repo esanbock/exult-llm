@@ -1977,6 +1977,18 @@ def _explore_target(state: dict, kb, direction: str = ""):
     return None
 
 
+def _offer_screenshot(session: dict, args, step: int, why: str) -> None:
+    """When the agent looks lost, attach a screenshot to its next turn - it
+    almost never asks for one itself (0 in 220 turns). At most every 8 turns."""
+    if not getattr(args, "vision", False) or session is None:
+        return
+    if step - session.get("auto_shot_step", -99) < 8:
+        return
+    session["auto_shot_step"] = step
+    session["want_screenshot"] = True
+    session["auto_shot_why"] = why
+
+
 def _capture_screen(exult):
     """Ask the game for a fresh screenshot; return [base64 PNG] or None."""
     try:
@@ -3087,10 +3099,13 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if session.pop("want_screenshot", False):
             _imgs = _capture_screen(exult)
             if _imgs:
+                _why = session.pop("auto_shot_why", None)
                 _user += ("\n\nSCREENSHOT (attached image): the game screen right "
-                          "now, as you asked. Top-down view at an angle, north up; "
-                          "you are the Avatar (blond hair, red cape), usually "
-                          "near the middle.")
+                          "now, " + (f"attached because {_why} - LOOK at it: where "
+                                     "are the doors, stairs, streets and buildings?"
+                                     if _why else "as you asked") + ". Top-down view "
+                          "at an angle, north up; you are the Avatar (blond hair, "
+                          "red cape), usually near the middle.")
             else:
                 _user += "\n\nSCREENSHOT: the capture failed this time."
         res = ollama.chat_ex(get_effective_system_prompt(), _user, images=_imgs)
@@ -5006,6 +5021,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     + ("follow a lead: " + "; ".join(_leads) if _leads else
                        "talk to people you haven't met, or explore elsewhere") + ".")
                 print(f"[{step:03d}] blocked-goal: {len(_gh)} gotos near ({_cx},{_cy})")
+                _offer_screenshot(session, args, step, "you keep heading for the same spot")
     if (_atype in ("open", "unlock") and isinstance(result, dict) and result.get("ok")):
         _what = str(result.get("target") or action.get("name") or "")
         if _atype == "unlock":
@@ -5156,12 +5172,19 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     _b["explore_failed"] = True
             session["last_bump"] += (" That unexplored spot can't be reached; "
                                      "explore again to try somewhere else.")
+        if "no path" in result["error"]:
+            session["no_path_run"] = session.get("no_path_run", 0) + 1
+            if session["no_path_run"] >= 2:
+                _offer_screenshot(session, args, step, "your walks keep finding no path")
+        else:
+            session["no_path_run"] = 0
         if "not on your map" in result["error"]:
             # Count tries per name: "goto Chantu" failed 61 times in one hour.
             _nm = str(action.get("name") or "").lower()
             _uc = session.setdefault("unmapped_goto", {})
             _uc[_nm] = _uc.get(_nm, 0) + 1
             if _uc[_nm] >= 3:
+                _offer_screenshot(session, args, step, f"you can't find '{_nm}'")
                 session["last_bump"] += (
                     f" This is attempt #{_uc[_nm]} at goto '{_nm}' - it CANNOT "
                     "work until you have actually seen them/it. Stop retrying; "
@@ -5589,6 +5612,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
                 "place to stand. Walking there again won't get you through at "
                 "ground level - something has to open first, or find another "
                 "way.")
+            _offer_screenshot(session, args, step, "you ended up on top of a structure")
         if not _prec and _gname and _d <= 2:
             # Ended beside a visible thing (arrived, or a tile or two short):
             # give the close look the walk was for.
