@@ -98,7 +98,7 @@ class InspectorServer:
 
         # Rolling turn log pairing reasoning with the action/result it produced
         # (mirrors the tkinter version's combined log).
-        self._MAX_TURNS = 20
+        self._MAX_TURNS = 50
         self._cur_turn = 0
         self._turn_log: List[Dict[str, Any]] = []
         self._pending_reason = ""
@@ -536,7 +536,10 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   .frow{padding:3px 10px;border-bottom:1px solid #14181e;display:flex;gap:8px;}
   .frow .ft{color:var(--warn);flex:0 0 46px;}
   .frow .fa{flex:1;min-width:0;}
-  .frow .fa .fr{color:var(--muted);font-size:11px;}
+  .frow .fa .fr{color:var(--muted);font-size:11px;white-space:pre-wrap;}
+  .frow .fth{font-size:11px;margin-top:2px;}
+  .frow .fth summary{color:var(--think);cursor:pointer;}
+  .frow .fth div{color:var(--think);white-space:pre-wrap;opacity:.85;border-left:2px solid var(--think);padding-left:8px;margin-top:2px;}
   .frow .out{color:var(--good);} .frow .out.err{color:var(--err);font-weight:600;}
   /* right rail */
   .card.tall .body{max-height:220px;}
@@ -644,6 +647,9 @@ function renderNow(entries){
   const th=$("now-think");
   if(e.thought){th.style.display="";th.textContent="thinking: "+e.thought;} else {th.style.display="none";}
 }
+// Turns whose "thinking" the viewer expanded - kept across the re-render
+// that happens on every update, so an open one doesn't snap shut.
+const openThoughts=new Set();
 function renderFeed(entries){
   const box=$("feed-body"); box.innerHTML="";
   (entries||[]).slice().reverse().forEach(e=>{
@@ -651,7 +657,12 @@ function renderFeed(entries){
     const row=document.createElement("div"); row.className="frow";
     row.innerHTML='<span class="ft">#'+esc(e.turn)+'</span><span class="fa">'+
       esc(act)+(out?' <span class="out'+(err?' err':'')+'">→ '+esc(out)+'</span>':'')+
-      (e.reason?'<div class="fr">'+esc(e.reason.slice(0,160))+'</div>':'')+'</span>';
+      (e.reason?'<div class="fr">'+esc(e.reason)+'</div>':'')+
+      (e.thought?'<details class="fth"'+(openThoughts.has(e.turn)?' open':'')+
+        '><summary>thinking ('+e.thought.length+' chars)</summary><div>'+
+        esc(e.thought)+'</div></details>':'')+'</span>';
+    const d=row.querySelector("details");
+    if(d){d.addEventListener("toggle",()=>{d.open?openThoughts.add(e.turn):openThoughts.delete(e.turn);});}
     box.appendChild(row);
   });
 }
