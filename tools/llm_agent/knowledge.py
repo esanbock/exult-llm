@@ -79,6 +79,9 @@ class KnowledgeBase:
         # "ask Christopher's son"), until we meet/visit them or they expire.
         self.leads: list[dict] = []
         self.opened_things: list[str] = []    # names of containers/doors opened
+        # Building directory: id ("B3") -> outline, doors, floors, contents,
+        # who was seen inside (and when), whether we've been in.
+        self.buildings: dict = {}
         # Rolling EPISODIC SUMMARY: a compact running gist of older events that
         # have scrolled out of the raw dialogue/action windows. This is how we
         # keep clues/story alive within a bounded token budget - old detail is
@@ -112,6 +115,7 @@ class KnowledgeBase:
                 "observations": self.observations,
                 "leads": self.leads,
                 "opened_things": self.opened_things,
+                "buildings": self.buildings,
                 "episodic_summary": self.episodic_summary,
                 "tool_stats": self.tool_stats,
                 "topics": self.topics,
@@ -149,6 +153,7 @@ class KnowledgeBase:
             kb.observations = list(data.get("observations", []))
             kb.leads = list(data.get("leads", []))
             kb.opened_things = list(data.get("opened_things", []))
+            kb.buildings = dict(data.get("buildings", {}))
             # Re-read what people said, so leads the tracker learned to spot
             # later (e.g. "the key to Father's chest") aren't lost for
             # dialogue heard before it existed. Resolved ones are skipped.
@@ -761,6 +766,135 @@ class KnowledgeBase:
         for l in self.leads[-limit:]:
             what = l["who"] + (f" ({l['desc']})" if l.get("desc") else "")
             out.append(f"{what} - {l['from']} said: \"...{l['said']}...\"")
+        return out
+
+    # ----- building directory --------------------------------------------
+    # A person sees a town as streets and buildings and remembers "the house
+    # by the west wall with a locked chest upstairs - the boy lives there".
+    # The agent only had coordinates, so "find Christopher's house" or "find
+    # Chantu" had nothing to search and it looped for hours.
+    _SCENERY = {"fortress", "fence", "crenellations", "crossbeam", "garbage", "blood",
+                "path", "open shutters", "closed shutters", "window", "lamp post",
+                "post", "sign", "tree", "plant", "light source", "lit light source",
+                "spent sconce", "lit sconce", "rug", "carpet", "curtain", "tapestry"}
+
+    @staticmethod
+    def _looks_like(contents: dict) -> str:
+        names = " ".join(contents).lower()
+        has = lambda *ws: sum(1 for w in ws if w in names)
+        n_beds = sum(v for k, v in contents.items() if k.strip().lower() == "bed")
+        if has("anvil", "bellows", "firepit", "forge", "sword blank"):
+            return "smithy"
+        if has("hay", "trough", "manger") >= 1 and has("horseshoe", "pitchfork", "hay") >= 1:
+            return "stables"
+        if has("altar", "pew", "shrine", "ankh"):
+            return "temple"
+        if has("portcullis", "gateway"):
+            return "town gate"
+        if has("sword", "mace", "buckler", "shield", "helm", "morning star", "armour") >= 2:
+            return "weapons/armour shop"
+        if has("potion", "bandage", "reagent") >= 1 and n_beds >= 2:
+            return "healer's"
+        if has("keg", "mug", "tankard", "plate", "sack of wheat") >= 1 and has("chair", "table") >= 1:
+            return "tavern/inn"
+        if has("crate", "sack", "barrel") and len(contents) <= 6:
+            return "storehouse"
+        if n_beds >= 1:
+            return "home"
+        return "building"
+
+    def update_buildings(self, scan: list, turn: int) -> None:
+        """Merge a bridge 'buildings' scan into the directory (same building =
+        overlapping outline)."""
+        for b in scan or []:
+            w, h = b["x1"] - b["x0"] + 1, b["y1"] - b["y0"] + 1
+            furnish = {k: v for k, v in (b.get("contents") or {}).items()
+                       if k.strip().lower() not in self._SCENERY}
+            if min(w, h) < 3:
+                continue    # a sliver of awning/wall top
+            if not b.get("doors") and not furnish:
+                continue    # town wall, not a building
+            key = None
+            for bid, r in self.buildings.items():
+                ox = min(r["x1"], b["x1"]) - max(r["x0"], b["x0"]) + 1
+                oy = min(r["y1"], b["y1"]) - max(r["y0"], b["y0"]) + 1
+                if ox > 0 and oy > 0 and ox * oy >= 0.5 * min(r.get("area", w * h), b["area"]):
+                    key = bid
+                    break
+            if key is None:
+                key = f"B{len(self.buildings) + 1}"
+                self.buildings[key] = {"id": key, "first_turn": turn, "visited": False,
+                                       "seen": {}}
+            r = self.buildings[key]
+            r.update({"x0": b["x0"], "y0": b["y0"], "x1": b["x1"], "y1": b["y1"],
+                      "area": b["area"], "doors": b.get("doors") or [],
+                      "two_floors": bool(b.get("upper_floor") or b.get("stairs")),
+                      "contents": furnish, "looks_like": self._looks_like(furnish),
+                      "scan_turn": turn})
+            if b["area"] < 0.55 * w * h:
+                r["seen"] = {}
+
+    def building_at(self, tx: int, ty: int):
+        for r in self.buildings.values():
+            w, h = r["x1"] - r["x0"] + 1, r["y1"] - r["y0"] + 1
+            if r.get("area", w * h) < 0.55 * w * h:
+                continue    # L-shaped walls/gatehouse: its box is mostly open ground
+            if r["x0"] <= tx <= r["x1"] and r["y0"] <= ty <= r["y1"]:
+                return r
+        return None
+
+    def note_building_presence(self, tx, ty, indoors: bool, people: list, hour) -> None:
+        """We're standing in it (visited); who is in which building, when."""
+        r = self.building_at(tx, ty) if indoors else None
+        if r:
+            r["visited"] = True
+        for p in people or []:
+            b = self.building_at(p.get("tx", -99), p.get("ty", -99))
+            if b and p.get("name"):
+                hrs = b["seen"].setdefault(p["name"], [])
+                if hour is not None and hour not in hrs:
+                    hrs.append(hour)
+                    del hrs[:-6]
+
+    def building_target(self, r: dict, px: int, py: int):
+        """Where to walk to enter it: its nearest door, else its middle."""
+        if r.get("doors"):
+            d = min(r["doors"], key=lambda d: abs(d[0] - px) + abs(d[1] - py))
+            return d[0], d[1]
+        return (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
+
+    def building_for_person(self, name: str):
+        """The building we've most often seen this person in."""
+        low = (name or "").lower()
+        best = None
+        for r in self.buildings.values():
+            for who, hrs in r.get("seen", {}).items():
+                if who.lower() == low and (best is None or len(hrs) > best[0]):
+                    best = (len(hrs), r)
+        return best[1] if best else None
+
+    def buildings_view(self, px: int, py: int, limit: int = 8) -> list:
+        def dist(r):
+            cx = min(max(px, r["x0"]), r["x1"])
+            cy = min(max(py, r["y0"]), r["y1"])
+            return max(abs(cx - px), abs(cy - py))
+        out = []
+        for r in sorted(self.buildings.values(), key=dist)[:limit]:
+            d = dist(r)
+            cx, cy = (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
+            ns = "N" if cy < py - 2 else ("S" if cy > py + 2 else "")
+            ew = "E" if cx > px + 2 else ("W" if cx < px - 2 else "")
+            items = ", ".join(f"{k.strip()}" + (f" x{v}" if v > 1 else "")
+                              for k, v in list(r.get("contents", {}).items())[:6])
+            seen = "; ".join(f"{who} ({','.join(str(h) for h in hrs)}h)"
+                             for who, hrs in list(r.get("seen", {}).items())[:4])
+            out.append(
+                f"{r['id']}: {r['looks_like']} at ({r['x0']}-{r['x1']},{r['y0']}-{r['y1']})"
+                + (" - you are INSIDE" if d == 0 else f", {d} tiles {ns + ew or 'here'}")
+                + (", 2 floors" if r.get("two_floors") else "")
+                + (f"; has: {items}" if items else "")
+                + (f"; people seen inside: {seen}" if seen else "")
+                + ("" if r.get("visited") else "; NOT entered yet"))
         return out
 
     # ----- per-NPC dialogue tree (persistent, retrievable via recall) ----

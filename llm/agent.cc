@@ -674,6 +674,7 @@ namespace LLM_agent {
 		return false;
 	}
 	string talk_check(const string& name);    // fwd decl (defined below)
+	string buildings(int radius);             // fwd decl (defined below)
 
 	string observe() {
 		std::ostringstream os;
@@ -3364,6 +3365,11 @@ namespace LLM_agent {
 		if (cmd == "ping") {
 			return "{\"ok\":true,\"pong\":true}";
 		}
+		if (cmd == "buildings") {
+			long r = 40;
+			get_int(request_json, "radius", r);
+			return buildings(static_cast<int>(std::max(8L, std::min(r, 64L))));
+		}
 		if (cmd == "screenshot") {
 			return screenshot();
 		}
@@ -3374,6 +3380,159 @@ namespace LLM_agent {
 	// an external (more capable) agent can visually inspect what the engine is
 	// actually rendering and compare it against the JSON observation. Overwrites
 	// the same file each call.
+	// Buildings around the avatar: connected groups of ROOFED ground tiles
+	// (Map_chunk::is_roof - the same test Exult uses to hide roofs when you
+	// walk in). A person sees a town as streets and buildings; the agent only
+	// had coordinates and single remembered tiles, so "find Christopher's
+	// house" had nothing to search. For each: outline, doors, whether there's
+	// an upper floor / stairs, notable contents, and who is inside now.
+	string buildings(int R) {
+		Game_window* gwin = Game_window::get_instance();
+		Actor*       av   = gwin ? gwin->get_main_actor() : nullptr;
+		Game_map*    gmap = gwin ? gwin->get_map() : nullptr;
+		if (!av || !gmap) {
+			return "{\"ok\":false,\"error\":\"no avatar\"}";
+		}
+		const Tile_coord at   = av->get_tile();
+		const int        side = 2 * R + 1;
+		std::vector<signed char> roof(side * side, 0);
+		auto idx = [&](int x, int y) { return y * side + x; };
+		for (int y = 0; y < side; ++y) {
+			for (int x = 0; x < side; ++x) {
+				const int tx = (at.tx - R + x + c_num_tiles) % c_num_tiles;
+				const int ty = (at.ty - R + y + c_num_tiles) % c_num_tiles;
+				Map_chunk* ch = gmap->get_chunk(tx / c_tiles_per_chunk, ty / c_tiles_per_chunk);
+				if (!ch) {
+					continue;
+				}
+				ch->setup_cache();
+				roof[idx(x, y)] = ch->is_roof(tx % c_tiles_per_chunk, ty % c_tiles_per_chunk, 0) < 31;
+			}
+		}
+		// Everything nearby once; sorted into buildings below.
+		Game_object_vector objs;
+		Game_object::find_nearby(objs, at, -1, R, 128);
+		Actor_vector people;
+		Game_object::find_nearby_actors(people, at, -1, R, 8);
+
+		std::vector<int> label(side * side, -1);
+		std::ostringstream os;
+		os << "{\"ok\":true,\"buildings\":[";
+		int nb = 0;
+		for (int sy = 0; sy < side; ++sy) {
+			for (int sx = 0; sx < side; ++sx) {
+				if (!roof[idx(sx, sy)] || label[idx(sx, sy)] >= 0) {
+					continue;
+				}
+				// Flood-fill this roofed area (4-connected).
+				std::vector<std::pair<int, int>> stack{{sx, sy}};
+				label[idx(sx, sy)] = nb;
+				int x0 = sx, x1 = sx, y0 = sy, y1 = sy, area = 0;
+				std::set<std::pair<int, int>> tiles;
+				while (!stack.empty()) {
+					auto [x, y] = stack.back();
+					stack.pop_back();
+					++area;
+					tiles.insert({at.tx - R + x, at.ty - R + y});
+					x0 = std::min(x0, x); x1 = std::max(x1, x);
+					y0 = std::min(y0, y); y1 = std::max(y1, y);
+					static const int d4[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+					for (auto& d : d4) {
+						const int nx = x + d[0], ny = y + d[1];
+						if (nx < 0 || ny < 0 || nx >= side || ny >= side) {
+							continue;
+						}
+						if (roof[idx(nx, ny)] && label[idx(nx, ny)] < 0) {
+							label[idx(nx, ny)] = nb;
+							stack.push_back({nx, ny});
+						}
+					}
+				}
+				if (area < 12) {
+					continue;    // a tree canopy, an awning - not a building
+				}
+				const int bx0 = at.tx - R + x0, bx1 = at.tx - R + x1;
+				const int by0 = at.ty - R + y0, by1 = at.ty - R + y1;
+				auto inside = [&](const Tile_coord& t) {
+					return tiles.count({t.tx, t.ty}) > 0;
+				};
+				auto near_edge = [&](const Tile_coord& t) {
+					return t.tx >= bx0 - 1 && t.tx <= bx1 + 1 && t.ty >= by0 - 1 && t.ty <= by1 + 1;
+				};
+				std::map<std::string, int> contents;
+				std::string doors;
+				bool upper = false, stairs = false;
+				for (Game_object* o : objs) {
+					if (!o || o->as_actor()) {
+						continue;
+					}
+					const Tile_coord ot = o->get_tile();
+					const Shape_info& info = o->get_info();
+					if (info.is_door() && near_edge(ot)) {
+						if (!doors.empty()) {
+							doors += ',';
+						}
+						doors += "[" + std::to_string(ot.tx) + "," + std::to_string(ot.ty) + "]";
+						continue;
+					}
+					if (!inside(ot)) {
+						continue;
+					}
+					std::string nm = agent_obj_name(o);
+					std::string low = nm;
+					std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+					if (low.find("stair") != std::string::npos || low.find("ladder") != std::string::npos) {
+						stairs = true;
+					}
+					if (info.get_shape_class() == Shape_info::building) {
+						continue;    // walls, floors, roofs
+					}
+					if (ot.tz >= 5) {
+						upper = true;
+					}
+					if (nm.empty() || low.find("wall") != std::string::npos
+						|| low.find("floor") != std::string::npos
+						|| low.find("roof") != std::string::npos) {
+						continue;
+					}
+					++contents[nm];
+				}
+				std::string who;
+				for (Actor* a : people) {
+					if (!a || a == av || a->is_dead() || !inside(a->get_tile())) {
+						continue;
+					}
+					if (!who.empty()) {
+						who += ',';
+					}
+					who += "\"" + json_escape(a->get_name()) + "\"";
+				}
+				// Notable contents first (containers, beds, work gear), max 14.
+				std::vector<std::pair<std::string, int>> items(contents.begin(), contents.end());
+				std::sort(items.begin(), items.end(), [](auto& a, auto& b) { return a.second > b.second; });
+				if (nb) {
+					os << ',';
+				}
+				os << '{' << json_int("x0", bx0) << ',' << json_int("y0", by0) << ','
+				   << json_int("x1", bx1) << ',' << json_int("y1", by1) << ','
+				   << json_int("area", area) << ',' << "\"doors\":[" << doors << "],"
+				   << json_bool("upper_floor", upper) << ',' << json_bool("stairs", stairs)
+				   << ",\"contents\":{";
+				int ni = 0;
+				for (auto& [nm, n] : items) {
+					if (ni >= 14) {
+						break;
+					}
+					os << (ni++ ? "," : "") << '"' << json_escape(nm) << "\":" << n;
+				}
+				os << "},\"people\":[" << who << "]}";
+				++nb;
+			}
+		}
+		os << "]}";
+		return os.str();
+	}
+
 	string screenshot() {
 		Game_window* gwin = Game_window::get_instance();
 		if (!gwin || !gwin->get_win()) {

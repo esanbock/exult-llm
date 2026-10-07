@@ -318,6 +318,11 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   turn (int)                  - the current turn number (increments each action).
                                 Time is passing - use it to notice when you have
                                 spent many turns on one thing without progress.
+  buildings_nearby (list)     - buildings around you, nearest first: id (goto
+                                it by id), what it looks like (home, smithy,
+                                tavern...), size/floors, what's inside, who you've
+                                seen inside and at what hour, and whether you've
+                                been in. Homes and workplaces are where people are.
   turns_since_progress (int)  - turns since you last made REAL progress (resolved
                                 a quest or met a new person). If this grows large,
                                 what you're doing ISN'T working - change strategy.
@@ -444,6 +449,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             {"tz":<int>} to target a specific ELEVATION (0=ground, >0=up a
             wall/floor, <0=underground); omit tz to target your current level.
             To reach a person/item on a DIFFERENT level, goto with their tz.
+            {"name":"B7"} walks to building B7 (see buildings_nearby); a
+            person you can't see is looked for in the building you last
+            saw them in.
             PREFER "goto" over many "move" steps to reach an NPC, item, building,
             or known place. If the exact spot can't be reached (walls), goto
             still walks you as far toward it as it can (result "partial":true) -
@@ -515,8 +523,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             it can be opened, and what lies right around it. params:
             {"name":"<thing>"}. Shown next turn as "examined". Works from a
             distance - you don't need to walk up to it first.
-  explore - Walk to the nearest ground you have NOT explored yet, to find a
-            place or person you've heard of but don't know the way to.
+  explore - Go into the nearest BUILDING you haven't entered yet (else the
+            nearest unexplored ground) - how you search a town for a place
+            or person you've heard of but don't know the way to.
             params: none, or {"dir":"n|ne|e|se|s|sw|w|nw"} to search that way.
   screenshot - SEE the game screen: the picture is attached to your next turn.
             params: none. The view is top-down at an angle, north up; you
@@ -1465,6 +1474,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                         "door), or if you've already done that, treat this place "
                         "as DONE and 'goto' a DIFFERENT place by name.")
                 view["navigation"] = nav
+            _bv = kb.buildings_view(_pp_nav.get("tx", 0), _pp_nav.get("ty", 0), 8)
+            if _bv:
+                view["buildings_nearby"] = _bv
         except Exception:
             pass
         # PROACTIVE hunger warning (informational only - the agent decides). When
@@ -1888,7 +1900,8 @@ def _examine_view(state: dict, name: str, exult=None) -> dict:
         if blank:
             # Shop signs are pictures (a horse over the stables door): there
             # is nothing to read, and the model kept walking back to try.
-            what = "a sign with no writing on it (just a picture) - nothing to read"
+            what = ("a sign with no writing on it (just a picture - it shows what the "
+                    "building is: use screenshot to see it)")
         elif not it_says:
             what += (f" - use read {{\"name\":\"{t['name']}\"}} to see what it says"
                      + ("" if d <= 4 else " (get within 4 tiles first)"))
@@ -1925,12 +1938,25 @@ _COMPASS = {"n": (0, -1), "s": (0, 1), "e": (1, 0), "w": (-1, 0),
 
 
 def _explore_target(state: dict, kb, direction: str = ""):
-    """Centre tile of the nearest map cell not yet explored (the map tool's
-    fog-of-war), optionally only in a compass direction. None if every cell
-    within reach is explored."""
+    """Where to explore next: the nearest BUILDING not entered yet (that's how
+    a person searches a town for someone), else the centre of the nearest map
+    cell not yet explored. Optionally only in a compass direction."""
     p = state.get("player") or {}
     if kb is None or p.get("tx") is None:
         return None
+    _want = _COMPASS.get((direction or "").lower().strip())
+    _cands = []
+    for r in getattr(kb, "buildings", {}).values():
+        if r.get("visited") or r.get("explore_failed"):
+            continue
+        tx, ty = kb.building_target(r, p["tx"], p["ty"])
+        dx, dy = tx - p["tx"], ty - p["ty"]
+        if _want and dx * _want[0] + dy * _want[1] <= 0:
+            continue
+        _cands.append((max(abs(dx), abs(dy)), tx, ty, r["id"]))
+    if _cands:
+        _cands.sort()
+        return (_cands[0][1], _cands[0][2])
     cell = kb.MAP_CELL
     cx, cy = p["tx"] // cell, p["ty"] // cell
     seen = set(kb.visited_cells.get("world", []))
@@ -2356,6 +2382,24 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     if _pp0.get("tx") is not None:
         kb.record_visit(_pp0["tx"], _pp0["ty"],
                         region=str(state.get("map_num", "world")))
+        # Building directory: rescan every few turns or after moving on.
+        _last = session.get("bscan_at")
+        if (_last is None or step - session.get("bscan_step", -99) >= 4
+                or max(abs(_pp0["tx"] - _last[0]), abs(_pp0["ty"] - _last[1])) > 12):
+            try:
+                _bs = exult.request({"cmd": "buildings", "radius": 40})
+                if isinstance(_bs, dict) and _bs.get("ok"):
+                    kb.update_buildings(_bs.get("buildings") or [], kb.turn_counter)
+                    session["bscan_at"] = (_pp0["tx"], _pp0["ty"])
+                    session["bscan_step"] = step
+            except Exception:
+                pass
+        _abs_people = [{"name": n.get("name"),
+                        "tx": n.get("tx", _pp0["tx"] + n.get("dx", 0)),
+                        "ty": n.get("ty", _pp0["ty"] + n.get("dy", 0))}
+                       for n in (state.get("nearby") or []) if not n.get("dead")]
+        kb.note_building_presence(_pp0["tx"], _pp0["ty"], bool(state.get("indoors")),
+                                  _abs_people, state.get("hour"))
     # Stat-change logging: notice hp/food/gold changes turn-to-turn and record
     # them in the action log so the stateless agent KNOWS an event happened
     # (took damage, got hungry, gained/spent money) rather than only seeing the
@@ -3086,6 +3130,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _prec = kb.place_rec(_gn)
                 _pos = ([_prec.get("tx"), _prec.get("ty")] if _prec
                         else kb.npc_last_pos(_gn))
+                _ppb = state.get("player") or {}
+                _bid = re.fullmatch(r"\s*[Bb](\d+)\s*", _gn)
+                _brec = (kb.buildings.get(f"B{_bid.group(1)}") if _bid
+                         else (None if _pos else kb.building_for_person(_gn)))
+                if _brec:
+                    # "goto B7", or a person we've seen inside some building.
+                    _t = kb.building_target(_brec, _ppb.get("tx", 0), _ppb.get("ty", 0))
+                    _prec, _pos = None, [_t[0], _t[1]]
+                    reason = f"{reason} [{_brec['id']} {_brec['looks_like']}]"
                 _pp = state.get("player") or {}
                 _seen_in = _recognize_place(state.get("objects") or [],
                                             state.get("nearby") or [], state).lower()
@@ -5096,6 +5149,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # water) stayed "unexplored" and was picked again and again - ~200
             # turns of "no path". Count it as explored so explore moves on.
             kb.record_visit(action["tx"], action["ty"])
+            for _b in getattr(kb, "buildings", {}).values():
+                if (action["tx"], action["ty"]) == tuple(kb.building_target(
+                        _b, (state.get("player") or {}).get("tx", 0),
+                        (state.get("player") or {}).get("ty", 0))):
+                    _b["explore_failed"] = True
             session["last_bump"] += (" That unexplored spot can't be reached; "
                                      "explore again to try somewhere else.")
         if "not on your map" in result["error"]:
