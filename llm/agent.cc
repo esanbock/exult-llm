@@ -2851,8 +2851,8 @@ namespace LLM_agent {
 				// Only for a target that's really close. For a far one, a
 				// single blind step said "ok" and went nowhere useful (once
 				// onto a forge's firepit).
-				const int far  = std::max(std::abs(dest.tx - at.tx), std::abs(dest.ty - at.ty));
-				if ((ddx || ddy) && gmap && far <= 6) {
+				const int dist = std::max(std::abs(dest.tx - at.tx), std::abs(dest.ty - at.ty));
+				if ((ddx || ddy) && gmap && dist <= 6) {
 					const Tile_coord step(
 							(at.tx + ddx + c_num_tiles) % c_num_tiles,
 							(at.ty + ddy + c_num_tiles) % c_num_tiles, at.tz);
@@ -3236,10 +3236,10 @@ namespace LLM_agent {
 				// ...or a nearby THING: a lockpick or key used on a door or
 				// chest, a bucket on a well.
 				if (!found) {
-					Game_object_vector near;
-					Game_object::find_nearby(near, at, -1, 4, 128);
+					Game_object_vector nearby;
+					Game_object::find_nearby(nearby, at, -1, 4, 128);
 					int nd = 1 << 30;
-					for (Game_object* o : near) {
+					for (Game_object* o : nearby) {
 						if (!o || o == best || o->as_actor()) {
 							continue;
 						}
