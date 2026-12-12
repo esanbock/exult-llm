@@ -4045,6 +4045,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             _nb0 = len(getattr(kb, "buildings", {}))
             _px0 = (state.get("player") or {}).get("tx", 0)
             _py0 = (state.get("player") or {}).get("ty", 0)
+            _sx0, _sy0 = _px0, _py0
+            _wd = _COMPASS.get(_dir.lower().strip())
             while _hops < 10:
                 try:
                     session["goto_target"] = (
@@ -4068,6 +4070,20 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _px0, _py0 = _p2.get("tx", 0), _p2.get("ty", 0)
                 if max(abs(_hd[0]), abs(_hd[1])) < 3:
                     break              # not getting anywhere
+                # A country road bends and you follow it; a town's streets are
+                # a grid, and "explore n" turned a corner and went 95 tiles
+                # EAST. Stop once you have drifted well off the way asked.
+                if _wd:
+                    _tdx, _tdy = _px0 - _sx0, _py0 - _sy0
+                    _wl = (_wd[0] ** 2 + _wd[1] ** 2) ** 0.5
+                    _fwd = (_tdx * _wd[0] + _tdy * _wd[1]) / _wl
+                    _lat = abs(_tdx * _wd[1] - _tdy * _wd[0]) / _wl
+                    if _lat > 25 and _lat > 1.5 * max(_fwd, 0):
+                        session["last_bump"] = (session.get("last_bump") or "") + (
+                            f" The road turned away from {_dir}: you have come "
+                            f"{int(_lat)} tiles sideways and only {int(max(_fwd, 0))} "
+                            f"{_dir}. Pick the way on from here.")
+                        break
                 _n2 = _explore_target(_st2, kb, _dir, heading=_hd)
                 if not _n2 or not _st2.get("_explore_road"):
                     break
@@ -5483,6 +5499,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     + (f" - they only said {_barks[0]}" if _barks else "")
                     + ". They may be asleep, badly hurt or busy: try someone "
                     "else, or come back later.")}
+        # No conversation came of it: they are not "talked" to. (A talk that
+        # was refused - "you can't see them from out here" - used to leave the
+        # townsman marked as already spoken to.)
+        if tname and not (isinstance(result, dict) and result.get("ok")):
+            kb.unmark_talked(tname)
     else:
         # If answering a dialogue choice, record which TOPIC branch we took for
         # the current NPC (builds the per-NPC dialogue tree of asked topics).
@@ -6033,7 +6054,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     session["last_look"] = f'The {_tgt} reads: "{_txt}"'
                     # A sign names the building it hangs on: far better than
                     # guessing "tavern/inn" from the furniture.
-                    if "sign" in str(_tgt).lower() and len(_txt) <= 40:
+                    _kind = next((k for k in ("sign", "plaque") if k in str(_tgt).lower()), None)
+                    # ...but a street sign ("Lord British Lane") names the street.
+                    _street = any(w in _txt.lower().replace("/", " ").split()
+                                  for w in ("lane", "street", "road", "way", "avenue",
+                                            "row", "path", "north", "south", "east", "west"))
+                    if _kind and len(_txt) <= 40 and not _street:
                         # Measured from the SIGN, and only one hanging on the
                         # building itself: the road sign "Britain" on its post
                         # would otherwise rename the nearest house.
@@ -6043,15 +6069,21 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                             _sn = state
                         _pq = _sn.get("player") or {}
                         _sg = sorted((o for o in (_sn.get("objects") or [])
-                                      if "sign" in str(o.get("name") or "").lower()),
+                                      if _kind in str(o.get("name") or "").lower()),
                                      key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))
                         _qx = _pq.get("tx", 0) + (_sg[0].get("dx", 0) if _sg else 0)
                         _qy = _pq.get("ty", 0) + (_sg[0].get("dy", 0) if _sg else 0)
                         def _bd(r):
                             return max(abs(min(max(_qx, r["x0"]), r["x1"]) - _qx),
                                        abs(min(max(_qy, r["y0"]), r["y1"]) - _qy))
+                        def _edge(r):   # how deep inside the outline (0 = on a wall)
+                            return min(_qx - r["x0"], r["x1"] - _qx, _qy - r["y0"], r["y1"] - _qy)
+                        # A plaque names the building only from its outer wall
+                        # by the door ("The Music Hall"); the ones deep inside
+                        # label exhibits.
                         _near = [r for r in getattr(kb, "buildings", {}).values()
-                                 if _bd(r) <= 3 and not kb.is_not_a_building(r)]
+                                 if _bd(r) <= 3 and not kb.is_not_a_building(r)
+                                 and (_kind == "sign" or _bd(r) > 0 or _edge(r) <= 1)]
                         for r in _near:
                             if _bd(r) == min(_bd(x) for x in _near):
                                 r["sign"] = " ".join(_txt.replace("/", " ").split()).title()

@@ -576,6 +576,13 @@ class KnowledgeBase:
         # Per-progress-epoch counter (used to decide "talked enough for NOW").
         rec["talked_this_epoch"] = rec.get("talked_this_epoch", 0) + 1
 
+    def unmark_talked(self, name: str) -> None:
+        """Undo mark_talked for a talk that never opened a conversation."""
+        rec = self.npcs.get(name)
+        if rec:
+            rec["times_talked"] = max(0, rec.get("times_talked", 0) - 1)
+            rec["talked_this_epoch"] = max(0, rec.get("talked_this_epoch", 0) - 1)
+
     def times_talked(self, name: str) -> int:
         return self.npcs.get(name, {}).get("times_talked", 0)
 
@@ -628,6 +635,11 @@ class KnowledgeBase:
             out and progress resets shouldn't keep sending you back to them."""
         rec = self.npcs.get(name)
         if not rec or rec.get("times_talked", 0) == 0:
+            return "new"
+        # A kind of person, not a name ("shopkeeper", "townsman", "wounded
+        # man"): once spoken to they go by their own name, so anyone still
+        # shown by the kind is someone else you have not met.
+        if name and name == name.lower():
             return "new"
         # Exhaustion is driven by talks SINCE the last meaningful progress
         # (the epoch counter), which resets on progress so an NPC becomes
