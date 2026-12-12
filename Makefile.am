@@ -136,7 +136,8 @@ EXULTSOURCES +=	\
 	llm/videostream.cc	\
 	llm/videostream.h	\
 	llm/audiostream.cc	\
-	llm/audiostream.h
+	llm/audiostream.h	\
+	llm/winpipe.h
 endif
 
 EXULTLIBS = \

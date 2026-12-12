@@ -6060,6 +6060,9 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         _PX_BUDGET = 490
         _FONT_PATH = os.environ.get(
             "OVERLAY_FONT",
+            os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
+                         "arial.ttf")    # = go_live.ps1
+            if os.name == "nt" else
             "/usr/share/fonts/liberation-fonts/LiberationSans-Regular.ttf")
         _FONT_SIZE = int(os.environ.get("OVERLAY_FONTSIZE", "13"))    # = go_live.sh
         _measure = None
@@ -6383,7 +6386,10 @@ def main() -> int:
                     help="do not auto-start music")
     ap.add_argument("--music-track", type=int, default=9,
                     help="music track number to loop (default 9)")
-    ap.add_argument("--overlay-file", default="/tmp/exult_overlay.txt",
+    ap.add_argument("--overlay-file",
+                    default=(os.path.join(os.environ.get("TEMP", "."),
+                                          "exult_overlay.txt")
+                             if os.name == "nt" else "/tmp/exult_overlay.txt"),
                     help="write current action+reasoning here each turn for the "
                          "stream's on-screen text overlay (ffmpeg drawtext reads it)")
     ap.add_argument("--raw-log", action="store_true",

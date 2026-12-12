@@ -137,6 +137,20 @@ The output frame is the game area padded to **512×512** with a bottom strip tha
 shows the agent's live **reasoning** (and raw thinking if the model emits it),
 at ~1000 kbps. (Chosen to not waste bits upscaling U7's ~320×200 native art.)
 
+
+### `go_live.ps1` — the same launcher on Windows
+Windows has no FIFOs, so Exult serves the raw frames and PCM on named pipes
+(`\\.\pipe\exult_video`, `\\.\pipe\exult_audio`) and ffmpeg reads those.
+The script reads the frame size from Exult's log, then runs the same
+ffmpeg tee to local HLS on `:8090` (and Twitch with `-Twitch`, using
+`twitch.env`). Start the agent afterwards with `launch_driver.bat`; on Windows
+the driver writes the overlay to `%TEMP%\exult_overlay.txt` and measures it
+with Arial, matching the script.
+
+```
+powershell -ExecutionPolicy Bypass -File tools\llm_agent\go_live.ps1 [-Twitch] [-NewGame] [-Headless] [-Fps 10]
+```
+Logs go to `%TEMP%\exult_llm\`. Needs `ffmpeg` and `python` on PATH.
 ### `driver.py` — the agent loop (main program)
 Runs the observe→think→act loop: pulls game state over the bridge, builds the
 prompt, asks Ollama, parses the action, applies safety guards, executes it, and

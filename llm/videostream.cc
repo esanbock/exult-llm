@@ -33,7 +33,9 @@
 #include <iostream>
 #include <vector>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#	include "winpipe.h"
+#else
 #	include <cerrno>
 #	include <fcntl.h>
 #	include <poll.h>
@@ -56,6 +58,9 @@ namespace {
 	int    g_h         = 0;
 	string g_path;
 	std::vector<unsigned char> g_buf;
+#ifdef _WIN32
+	LLM_agent::Win_pipe_writer g_pipe;    // Named-pipe server (Windows).
+#endif
 
 }    // namespace
 
@@ -63,10 +68,19 @@ namespace LLM_agent {
 
 	bool Stream_init(const string& fifo_path, int target_fps) {
 #ifdef _WIN32
-		(void)fifo_path;
-		(void)target_fps;
-		cerr << "LLM stream: FIFO video not supported on Windows" << endl;
-		return false;
+		// No FIFOs on Windows: serve the frames on a named pipe instead.
+		// ffmpeg reads it with  -i \\.\pipe\<name>
+		g_fps  = target_fps > 0 ? target_fps : 15;
+		g_path = Win_pipe_writer::pipe_name(fifo_path);
+		if (!g_pipe.create(g_path, 8 * 1024 * 1024)) {
+			cerr << "LLM stream: CreateNamedPipe(" << g_path
+				 << ") failed, error " << GetLastError() << endl;
+			return false;
+		}
+		g_enabled = true;    // frames flow once a reader connects
+		cerr << "LLM stream: raw RGB24 video FIFO at " << g_path
+			 << " (named pipe, target " << g_fps << " fps)" << endl;
+		return true;
 #else
 		g_fps  = target_fps > 0 ? target_fps : 15;
 		g_path = fifo_path;
@@ -87,8 +101,61 @@ namespace LLM_agent {
 #endif
 	}
 
+#ifdef _WIN32
 	void Stream_frame() {
-#ifndef _WIN32
+		if (!g_enabled) {
+			return;
+		}
+		const uint32 now      = SDL_GetTicks();
+		const uint32 interval = static_cast<uint32>(1000 / g_fps);
+		if (g_next_ms == 0) {
+			g_next_ms = now;
+		}
+		if (static_cast<sint32>(now - g_next_ms) < 0) {
+			return;    // not due yet
+		}
+		Game_window* gwin = Game_window::get_instance();
+		if (!gwin || !gwin->get_win()) {
+			return;
+		}
+		// Log the frame size once even before a reader attaches, so a launcher
+		// can read it from the log and pass the matching -video_size to ffmpeg.
+		static bool logged_dims = false;
+		if (!g_pipe.connected() && logged_dims) {
+			return;    // no reader yet
+		}
+		int      w      = 0;
+		int      h      = 0;
+		uint32_t pixfmt = 0;
+		if (!gwin->get_win()->capture_rgb(g_buf, w, h, pixfmt)) {
+			return;
+		}
+		g_w = w;
+		g_h = h;
+		if (!logged_dims) {
+			logged_dims = true;
+			cerr << "LLM stream: first frame " << w << "x" << h
+				 << " ffpixfmt=rgb24 (" << g_buf.size() << " bytes)" << endl;
+			if (!g_pipe.connected()) {
+				return;
+			}
+		}
+		g_next_ms += interval;
+		if (static_cast<sint32>(now - g_next_ms)
+			> static_cast<sint32>(interval * 4)) {
+			g_next_ms = now + interval;
+		}
+		// Whole frames only: a reader that stalls >500ms is dropped so the next
+		// one starts on a frame boundary (same policy as the FIFO path).
+		g_pipe.write_all(g_buf.data(), g_buf.size(), 500, true);
+	}
+
+	void Stream_close() {
+		g_pipe.close();
+		g_enabled = false;
+	}
+#else
+	void Stream_frame() {
 		if (!g_enabled) {
 			return;
 		}
@@ -187,11 +254,9 @@ namespace LLM_agent {
 				return;
 			}
 		}
-#endif
 	}
 
 	void Stream_close() {
-#ifndef _WIN32
 		if (g_fd >= 0) {
 			::close(g_fd);
 			g_fd = -1;
@@ -200,8 +265,8 @@ namespace LLM_agent {
 			::unlink(g_path.c_str());
 		}
 		g_enabled = false;
-#endif
 	}
+#endif
 
 	bool Stream_running() {
 		return g_enabled;

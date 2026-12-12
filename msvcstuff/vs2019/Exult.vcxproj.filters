@@ -817,6 +817,9 @@
     <ClInclude Include="..\..\llm\videostream.h">
       <Filter>llm</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\llm\winpipe.h">
+      <Filter>llm</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\scene_layer.h">
       <Filter>Header Files</Filter>
     </ClInclude>

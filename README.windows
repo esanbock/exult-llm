@@ -216,8 +216,15 @@ LLM agent bridge (this fork)
 The MSVC projects define USE_LLM_AGENT and compile the sources in llm\, so the
 Windows build always includes the agent bridge. Run exult.exe with --llmagent
 to open the TCP bridge on 127.0.0.1:45999 (change it with --llmagent-port).
-The --llmstream and --llmaudio options write raw video/audio to POSIX FIFOs
-and are not supported on Windows, so they have no effect there.
+The --llmstream and --llmaudio options (raw video/audio for the live stream)
+use Windows named pipes instead of the FIFOs used on Linux: pass a name like
+\\.\pipe\exult_video, or any path and its last component becomes the pipe
+name. tools\llm_agent\go_live.ps1 starts Exult with both pipes and muxes them
+with ffmpeg into a local HLS stream on port 8090 (add -Twitch to also go live):
+
+  powershell -ExecutionPolicy Bypass -File tools\llm_agent\go_live.ps1
+
+It needs ffmpeg and python on PATH.
 See tools\llm_agent\README.md for the Python agent; run_agent.bat and
 launch_driver.bat start it on Windows.
 

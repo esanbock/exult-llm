@@ -21,7 +21,9 @@
 #include <cstring>
 #include <string>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#	include "winpipe.h"
+#else
 #	include <cerrno>
 #	include <fcntl.h>
 #	include <poll.h>
@@ -40,16 +42,29 @@ namespace {
 	int    g_rate    = 48000;
 	int    g_channels = 2;
 	string g_path;
+#ifdef _WIN32
+	LLM_agent::Win_pipe_writer g_pipe;    // Named-pipe server (Windows).
+#endif
 }    // namespace
 
 namespace LLM_agent {
 
 	bool AudioStream_init(const string& fifo_path, int rate, int channels) {
 #ifdef _WIN32
-		(void)fifo_path;
-		(void)rate;
-		(void)channels;
-		return false;
+		// No FIFOs on Windows: serve the PCM on a named pipe instead.
+		g_rate     = rate > 0 ? rate : 48000;
+		g_channels = channels > 0 ? channels : 2;
+		g_path     = Win_pipe_writer::pipe_name(fifo_path);
+		if (!g_pipe.create(g_path, 1024 * 1024)) {
+			cerr << "LLM audio stream: CreateNamedPipe(" << g_path
+				 << ") failed, error " << GetLastError() << endl;
+			return false;
+		}
+		g_enabled = true;
+		cerr << "LLM audio stream: raw s16le PCM FIFO at " << g_path
+			 << " (named pipe, " << g_rate << " Hz, " << g_channels << " ch)"
+			 << endl;
+		return true;
 #else
 		g_rate     = rate > 0 ? rate : 48000;
 		g_channels = channels > 0 ? channels : 2;
@@ -109,13 +124,23 @@ namespace LLM_agent {
 			}
 		}
 #else
-		(void)pcm;
-		(void)bytes;
+		if (!g_enabled || !pcm || bytes == 0) {
+			return;
+		}
+		// Runs on the audio callback thread: wait at most ~40ms for a slow
+		// reader, then drop this block (like the FIFO path) but keep the
+		// reader attached; only a vanished reader resets the pipe.
+		g_pipe.write_all(pcm, bytes, 40, false);
 #endif
 	}
 
 	void AudioStream_close() {
-#ifndef _WIN32
+#ifdef _WIN32
+		// The mixer may still be calling AudioStream_write on the audio
+		// thread, so only stop writing here; the pipe handle is released by
+		// the OS when Exult exits (the reader then sees end-of-file).
+		g_enabled = false;
+#else
 		if (g_fd >= 0) {
 			::close(g_fd);
 			g_fd = -1;
