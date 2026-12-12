@@ -144,9 +144,10 @@ $vf = "pad=${W}:${padH}:0:0:color=black," +
       "drawtext=fontfile='$(FfPath $Font)':textfile='$(FfPath $Overlay)':reload=1:" +
       "fontcolor=white:fontsize=${OverlayFontSize}:line_spacing=${Spacing}:x=10:y=$($H + 8):" +
       "box=1:boxcolor=black@0.6:boxborderw=8,format=yuv420p"
-$hlsSeg = ($HlsDir -replace '\\', '/') + '/seg%05d.ts'
-$hlsOut = "[f=hls:hls_time=2:hls_list_size=15:hls_flags=delete_segments+omit_endlist:hls_segment_filename=$hlsSeg]" +
-          ($HlsDir -replace '\\', '/') + '/stream.m3u8'
+# The tee muxer splits its options on ':', which a C:/... path would break, so
+# ffmpeg runs inside $HlsDir and writes relative names. append_list keeps the
+# segment numbers going when the mux restarts, so players don't freeze.
+$hlsOut = '[f=hls:hls_time=2:hls_list_size=15:hls_flags=delete_segments+omit_endlist+append_list:hls_segment_filename=seg%05d.ts]stream.m3u8'
 if ($Twitch) {
     Write-Host '[go_live] Twitch: LIVE'
     $teeOut = "$hlsOut|[f=flv:onfail=ignore]$Ingest/$($tw['TWITCH_STREAM_KEY'])"
@@ -155,16 +156,18 @@ if ($Twitch) {
     $teeOut = $hlsOut
 }
 $ffArgs = @('-hide_banner', '-loglevel', 'warning',
-    '-thread_queue_size', '1024',
     '-f', 'rawvideo', '-pixel_format', 'rgb24', '-video_size', "${W}x${H}", '-framerate', "$Fps", '-i', $VideoPipe,
-    '-thread_queue_size', '4096',
     '-f', 's16le', '-ar', '48000', '-ac', '2', '-i', $AudioPipe,
     '-vf', $vf,
     '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '4', '-pix_fmt', 'yuv420p', '-g', "$($Fps * 2)", '-r', "$Fps",
     '-b:v', '1000k', '-maxrate', '1000k', '-bufsize', '2000k',
     '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+    # Exit (and get restarted) if Exult drops a stalled video reader, instead
+    # of carrying on with audio only.
+    '-shortest',
     '-f', 'tee', '-map', '0:v', '-map', '1:a', $teeOut)
 
+Push-Location $HlsDir
 try {
     while (-not $exult.HasExited) {
         # Call operator passes each array element as its own argument, so the
@@ -180,6 +183,7 @@ try {
     }
     Write-Host '[go_live] exult exited; stopping.'
 } finally {
+    Pop-Location
     foreach ($p in @($httpd, $bridge)) {
         if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
     }
