@@ -173,32 +173,53 @@ Run Exult.exe and enjoy the game :-)
 
 To build in Windows using Visual Studio
 ---------------------------------------
-NOTE: This has only been tested to work with Visual Studio 2019 and 2022
-Visual Studio 2017  does NOT work. It will load the projects but v141 build
-tools do not support all the C++/17 features needed by the exult source code. You
-can not sucessfully build all source files with VS 2017 v141 build tools.
+NOTE: This works with Visual Studio 2019 or newer (CI builds with VS 2022).
+The projects use the default C++ build tools of whichever Visual Studio opens
+them, so no retargeting is needed. Visual Studio 2017 does NOT work: its v141
+build tools do not support all the C++17 features the Exult source needs.
 
-Projects are included for Exult, expack, exconfig, data flexes and Exult_studio, 
-no projects are supplied for other tools. VCPKG is used for package management
-and you must have it installed and integrated into visual studio. The build 
-process will automatically download and build needed dependencies. This will be
-slow the first time you try to be Exult abd very slow the first time you build
-exult_studio.
+Projects are included for Exult, expack, exconfig, data flexes and Exult_studio,
+no projects are supplied for other tools. VCPKG is used for package management.
+The build process will automatically download and build needed dependencies
+(SDL3, libpng, zlib, ogg/vorbis, mt32emu, fluidsynth). This will be slow the
+first time you build Exult and very slow the first time you build exult_studio.
 
-1) Install visual studio community edition 2019 or newer. if newer make sure MSVC v142 VS 2019 C++ build tools
-are selected for install. If you do not install the v142 build tools you may
-need to change the build tools being used by the projects to v143 or whatever version your VS has installed. 
+1) Install Visual Studio Community 2019 or newer with the "Desktop development
+   with C++" workload. Make sure the "vcpkg package manager" component is
+   selected (it is by default in VS 2022 17.6 and later).
 
-2) Install vcpkg (https://vcpkg.io/) and then integrate it into visual studio by 
-running vcpkg integrate install from the visual studio Developer command prompt or Powershell.
+2) If you use a standalone vcpkg instead of the one bundled with Visual Studio,
+   install it (https://vcpkg.io/) and integrate it by running
+   "vcpkg integrate install" from a Developer PowerShell. With the bundled
+   vcpkg, run "vcpkg integrate install" once from a Developer PowerShell for VS.
 
-3) open the solution included in the exult source msvcstuff\vs2019\Exult.sln.
+3) Open the solution msvcstuff\vs2019\Exult.sln.
 
-4) Build the project using whichever Configuration you want. x86 and x64 builds are supported. All configrations 
-use dynamic runtimes. 
-EXEs will be placed in the root of the source tree with the vcpkg dependency dlls. The build process has not been tested with static 
-runtimes or dependencies. 
-The build process for Exult will build expack and the data .flx files needed by exult. 
+4) Pick a configuration (Debug or Release) and platform (x64 or Win32) and
+   build the "Exult" project. All configurations use dynamic runtimes.
+   The build process for Exult also builds expack and the data .flx files
+   needed by Exult.
+   EXEs are placed in the root of the source tree together with the vcpkg
+   dependency DLLs. The build has not been tested with static runtimes or
+   dependencies.
+
+   To build from a Developer PowerShell instead of the IDE:
+
+     msbuild msvcstuff\vs2019\Exult.vcxproj /p:Configuration=Release /p:Platform=x64 /t:VcpkgInstallManifestDependencies
+     msbuild msvcstuff\vs2019\Exult.sln /m /p:Configuration=Release /p:Platform=x64 /t:Exult
+
+   The first command only installs the vcpkg dependencies; you can skip it
+   and let the normal build do it.
+
+LLM agent bridge (this fork)
+- - - - - - - - - - - - - - -
+The MSVC projects define USE_LLM_AGENT and compile the sources in llm\, so the
+Windows build always includes the agent bridge. Run exult.exe with --llmagent
+to open the TCP bridge on 127.0.0.1:45999 (change it with --llmagent-port).
+The --llmstream and --llmaudio options write raw video/audio to POSIX FIFOs
+and are not supported on Windows, so they have no effect there.
+See tools\llm_agent\README.md for the Python agent; run_agent.bat and
+launch_driver.bat start it on Windows.
 
 
 To cross-build from Linux

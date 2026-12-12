@@ -33,6 +33,9 @@
 > [`tools/llm_agent/README.md`](tools/llm_agent/README.md) for the agent, the
 > A/V streaming stack, the web inspector, launch instructions, and CLI options.
 > Build with `./configure --enable-llm-agent`.
+> On Windows, open `msvcstuff\vs2019\Exult.sln` in Visual Studio 2019 or newer
+> and build the `Exult` project (x64 or Win32); the agent bridge is always
+> enabled there. See the Visual Studio section of [`README.windows`](README.windows).
 
 Ultima VII an RPG from the early 1990's, still has a huge following. But, being a DOS game with a very nonstandard memory manager, it is difficult to run it on the latest computers. Exult is a project to create an Ultima VII game engine that runs on modern operating systems, capable of using the data and graphics files that come with the game.
 
