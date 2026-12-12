@@ -149,7 +149,7 @@ $vf = "pad=${W}:${padH}:0:0:color=black," +
 # The tee muxer splits its options on ':', which a C:/... path would break, so
 # ffmpeg runs inside $HlsDir and writes relative names. append_list keeps the
 # segment numbers going when the mux restarts, so players don't freeze.
-$hlsOut = '[f=hls:hls_time=2:hls_list_size=15:hls_flags=delete_segments+omit_endlist+append_list:hls_segment_filename=seg%05d.ts]stream.m3u8'
+$hlsOut = '[f=hls:use_fifo=0:hls_time=2:hls_list_size=15:hls_flags=delete_segments+omit_endlist+append_list:hls_segment_filename=seg%05d.ts]stream.m3u8'
 if ($Twitch) {
     Write-Host '[go_live] Twitch: LIVE'
     $teeOut = "$hlsOut|[f=flv:onfail=ignore]$Ingest/$($tw['TWITCH_STREAM_KEY'])"
@@ -167,6 +167,10 @@ $ffArgs = @('-hide_banner', '-loglevel', 'warning',
     # Exit (and get restarted) if Exult drops a stalled video reader, instead
     # of carrying on with audio only.
     '-shortest',
+    # Twitch gets its own buffered thread that reconnects by itself. Otherwise a
+    # slow connect blocks ffmpeg long enough for Exult to drop the video pipe.
+    '-use_fifo', '1', '-fifo_options',
+    'queue_size=1000:drop_pkts_on_overflow=1:attempt_recovery=1:recover_any_error=1:recovery_wait_time=2:restart_with_keyframe=1',
     '-f', 'tee', '-map', '0:v', '-map', '1:a', $teeOut)
 
 Push-Location $HlsDir
