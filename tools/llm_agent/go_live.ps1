@@ -112,10 +112,12 @@ Write-Host "[go_live] exult up, frames ${W}x${H}."
 # 5.1 that would become a terminating error under 'Stop'.
 $ErrorActionPreference = 'Continue'
 
-# Looping music so the stream always has audio.
+# Opening theme, once (a looping track blocks the game's own music).
+# MUSIC_LOOP=1 loops it, same as go_live.sh.
+$loop = if ($env:MUSIC_LOOP -eq '1') { 1 } else { 0 }
 for ($i = 0; $i -lt 5; $i++) {
-    $r = & python -c "import sys; sys.path.insert(0, r'$AgentDir'); import json, play; print(json.dumps(play.send({'cmd':'act','action':{'type':'play_music','track':9,'repeat':1}})))" 2>$null
-    if ("$r" -match 'ok') { Write-Host '[go_live] music started (looping track 9)'; break }
+    $r = & python -c "import sys; sys.path.insert(0, r'$AgentDir'); import json, play; print(json.dumps(play.send({'cmd':'act','action':{'type':'play_music','track':9,'repeat':$loop}})))" 2>$null
+    if ("$r" -match 'ok') { Write-Host "[go_live] music started (track 9, loop=$loop)"; break }
     Start-Sleep -Seconds 1
 }
 
