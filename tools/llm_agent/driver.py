@@ -3581,6 +3581,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # That was a full model call per page (six for one speech); do it
             # here and give the model the whole speech when its choices appear.
             session["auto_pages"] = session.get("auto_pages", 0) + 1
+            print(f"[{step:03d}] listening: speaker={state.get('speaker') or state.get('npc_name')!r} "
+                  f"text={(state.get('npc_text') or '')[:120]!r} "
+                  f"gump={state.get('gump') or state.get('open_gumps')!r}")
             res = {"content": '{"action":{"type":"continue"},"reason":"(listening)"}',
                    "thinking": "", "prompt_tokens": 0, "response_tokens": 0,
                    "total_tokens": 0}
@@ -5488,6 +5491,61 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # dispatch. (Engine-valid types pass through untouched.)
         if isinstance(action, dict) and action.get("type") == "look":
             action = {"type": "wait", "_counted": True}
+        # Walk up to it first: open / unlock / search work only on the thing
+        # you stand beside, but the agent names something it can SEE ("unlock
+        # locked chest", 9 tiles off). A player just double-clicks it and the
+        # Avatar walks over. Do the walk, then the action, in this one turn.
+        _carried = " ".join(str(c if isinstance(c, str) else (c or {}).get("name", ""))
+                            for c in ((state.get("player") or {}).get("carrying") or [])).lower()
+        if (isinstance(action, dict) and action.get("name")
+                and not state.get("conversation_in_progress")
+                and (action.get("type") in ("open", "unlock", "search", "read")
+                     # "use bed" from 5 tiles away "worked" and did nothing:
+                     # a thing in the world (not in your pack) is used from
+                     # beside it.
+                     or (action.get("type") == "use" and not action.get("on")
+                         and str(action["name"]).lower().strip() not in _carried))):
+            _wn = str(action["name"]).lower().strip()
+            _wp = state.get("player") or {}
+            _wc = [o for o in (state.get("objects") or []) + (state.get("doors") or [])
+                   if str(o.get("name") or "").strip()
+                   and (_wn in str(o.get("name") or "").lower()
+                        or str(o.get("name") or "").lower().strip() in _wn)]
+            if action.get("tx") is not None and action.get("ty") is not None:
+                _wc = [o for o in _wc if (_wp.get("tx", 0) + o.get("dx", 0),
+                                          _wp.get("ty", 0) + o.get("dy", 0))
+                       == (action["tx"], action["ty"])] or _wc
+            if action["type"] == "unlock":
+                _wc = [o for o in _wc if "locked" in str(o.get("name") or "").lower()] or _wc
+            _wc.sort(key=lambda o: max(abs(o.get("dx", 0)), abs(o.get("dy", 0))))
+            _wo = _wc[0] if _wc else None
+            if _wo and max(abs(_wo.get("dx", 0)), abs(_wo.get("dy", 0))) > 2:
+                _wx, _wy = _wp.get("tx", 0) + _wo["dx"], _wp.get("ty", 0) + _wo["dy"]
+                _sx = (_wo["dx"] < 0) - (_wo["dx"] > 0)
+                _sy = (_wo["dy"] < 0) - (_wo["dy"] > 0)
+                for _nx, _ny in ((_wx + _sx, _wy + _sy), (_wx + _sx, _wy), (_wx, _wy + _sy),
+                                 (_wx, _wy), (_wx - _sx, _wy), (_wx, _wy - _sy)):
+                    try:
+                        _wr = exult.act({"type": "goto", "tx": _nx, "ty": _ny})
+                    except Exception:
+                        break
+                    if isinstance(_wr, dict) and _wr.get("ok"):
+                        import time as _wt
+                        _lp, _same = None, 0
+                        for _ in range(80):
+                            _wt.sleep(0.25)
+                            try:
+                                _ws = exult.observe().get("player") or {}
+                            except Exception:
+                                break
+                            _cp = (_ws.get("tx"), _ws.get("ty"))
+                            _same = _same + 1 if _cp == _lp else 0
+                            _lp = _cp
+                            if _same >= 4:
+                                break
+                        print(f"[{step:03d}] walked up to '{_wo.get('name')}' at "
+                              f"({_wx},{_wy}) before {action['type']}")
+                        break
         # Guard-firing stats: if the final reason for this turn is a guard
         # intervention, tally its category for the inspector.
         _gc = _guard_category(reason)
@@ -5876,6 +5934,52 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                             "from your pack (bread, apple, meat, fish...). If you "
                             "have none, buy some where food is sold (an inn, tavern "
                             "or market) or find some.")
+                # Something from the pack that is used up when it works (food,
+                # a potion): if it is still there and nothing else changed,
+                # say so. "use beef" straight after waking did nothing, and
+                # read as a meal eaten.
+                _un = str(result.get("object") or action.get("name") or "").lower().strip()
+                _c0 = [str(c if isinstance(c, str) else (c or {}).get("name", "")).lower()
+                       for c in ((state.get("player") or {}).get("carrying") or [])]
+                if (_un and any(_un in c for c in _c0) and not action.get("on")
+                        and "(did NOT feed you)" not in outcome
+                        and any(w in _un for w in _FOOD_WORDS)):
+                    try:
+                        _pa = exult.observe().get("player") or {}
+                    except Exception:
+                        _pa = {}
+                    _c1 = [str(c if isinstance(c, str) else (c or {}).get("name", "")).lower()
+                           for c in (_pa.get("carrying") or [])]
+                    if _pa and sorted(_c1) == sorted(_c0) and _pa.get("food") == _f0:
+                        outcome += " (NOTHING HAPPENED - it is still in your pack)"
+                        session["last_bump"] = (
+                            f"Using the {_un} did nothing: it is still in your pack "
+                            f"and your food level is unchanged ({_f0}). Try it again.")
+                # A lockpick: "used lockpick" said nothing of whether the lock
+                # gave. Three picks broke on one chest, each reported as plain
+                # success. Look at the thing again and say what happened.
+                if "lockpick" in str(action.get("name") or "").lower():
+                    try:
+                        _ls = exult.observe()
+                    except Exception:
+                        _ls = {}
+                    _still = [o for o in (_ls.get("objects") or []) + (_ls.get("doors") or [])
+                              if "locked" in str(o.get("name") or "").lower()
+                              and max(abs(o.get("dx", 9)), abs(o.get("dy", 9))) <= 3]
+                    _left = sum(1 for n in ((_ls.get("player") or {}).get("carrying") or [])
+                                if "lockpick" in str(n if isinstance(n, str) else
+                                                     (n or {}).get("name", "")).lower())
+                    if _still:
+                        outcome = (" -> the lockpick BROKE; the "
+                                   f"{_still[0].get('name')} is STILL LOCKED")
+                        session["last_bump"] = (
+                            "The lockpick broke and the lock did not open (picking "
+                            "is chancy, and each failed try costs a pick). "
+                            + ("You have more picks to try again, or" if _left else
+                               "You have no lockpicks left:")
+                            + " look for the key that fits, or leave it.")
+                    else:
+                        outcome = " -> the lockpick worked: it is UNLOCKED now - 'open' it"
             else:
                 _e = result.get("error", "") if isinstance(result, dict) else ""
                 outcome = f" -> could not use: {_e}" if _e else " -> could not use"
@@ -5911,6 +6015,30 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     kb.note_observation(f'read {_tgt}: "{_txt[:160]}"', kind="read",
                                         step=step)
                     session["last_look"] = f'The {_tgt} reads: "{_txt}"'
+                    # A sign names the building it hangs on: far better than
+                    # guessing "tavern/inn" from the furniture.
+                    if "sign" in str(_tgt).lower() and len(_txt) <= 40:
+                        # Measured from the SIGN, and only one hanging on the
+                        # building itself: the road sign "Britain" on its post
+                        # would otherwise rename the nearest house.
+                        try:
+                            _sn = exult.observe()
+                        except Exception:
+                            _sn = state
+                        _pq = _sn.get("player") or {}
+                        _sg = sorted((o for o in (_sn.get("objects") or [])
+                                      if "sign" in str(o.get("name") or "").lower()),
+                                     key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))
+                        _qx = _pq.get("tx", 0) + (_sg[0].get("dx", 0) if _sg else 0)
+                        _qy = _pq.get("ty", 0) + (_sg[0].get("dy", 0) if _sg else 0)
+                        def _bd(r):
+                            return max(abs(min(max(_qx, r["x0"]), r["x1"]) - _qx),
+                                       abs(min(max(_qy, r["y0"]), r["y1"]) - _qy))
+                        _near = [r for r in getattr(kb, "buildings", {}).values()
+                                 if _bd(r) <= 3 and not kb.is_not_a_building(r)]
+                        for r in _near:
+                            if _bd(r) == min(_bd(x) for x in _near):
+                                r["sign"] = " ".join(_txt.replace("/", " ").split()).title()
                 else:
                     outcome = " -> (sign had no readable text)"
             else:
@@ -6111,6 +6239,11 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
 
 
 
+
+
+_FOOD_WORDS = ("beef", "mutton", "ham", "bread", "apple", "cheese", "fish", "meat",
+               "sausage", "egg", "cake", "grapes", "carrot", "fruit", "potion", "pumpkin",
+               "ribs", "chicken", "flounder", "trout", "jerky", "roll", "pastry")
 
 
 def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
