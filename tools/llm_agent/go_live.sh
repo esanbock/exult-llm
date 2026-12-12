@@ -78,11 +78,14 @@ if ! kill -0 "$EXULT" 2>/dev/null; then
 fi
 echo "[go_live] exult up (video+audio FIFOs ready)."
 
-# Start looping music so the stream always has audio (fresh --newgame doesn't
-# auto-start the map theme).
+# Play an opening theme ONCE so the stream starts with audio (a fresh --newgame
+# doesn't auto-start the map theme). Not looped: one track on repeat for hours
+# is wearing, and a looping track also blocks the game's own music - the area
+# themes that start as you enter a town, combat music, and the day/night
+# ambience - which take over once this one ends. MUSIC_LOOP=1 restores the loop.
 for i in 1 2 3 4 5; do
-  if python3 tools/llm_agent/play.py act '{"type":"play_music","track":9,"repeat":1}' 2>/dev/null | grep -q '"ok"'; then
-    echo "[go_live] music started (looping track 9)"; break
+  if python3 tools/llm_agent/play.py act '{"type":"play_music","track":9,"repeat":'"${MUSIC_LOOP:-0}"'}' 2>/dev/null | grep -q '"ok"'; then
+    echo "[go_live] music started (track 9, loop=${MUSIC_LOOP:-0})"; break
   fi
   sleep 1
 done

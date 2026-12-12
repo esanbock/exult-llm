@@ -825,6 +825,17 @@ namespace LLM_agent {
 			os << ',' << json_int("int", av->get_property(Actor::intelligence));
 			os << ',' << json_int("mana", av->get_property(Actor::mana));
 			os << ',' << json_int("food", av->get_property(Actor::food_level));
+			// The stats page a player opens before paying a trainer.
+			os << ",\"stats\":{"
+			   << json_int("strength", av->get_property(Actor::strength)) << ','
+			   << json_int("dexterity", av->get_property(Actor::dexterity)) << ','
+			   << json_int("intelligence", av->get_property(Actor::intelligence)) << ','
+			   << json_int("combat", av->get_property(Actor::combat)) << ','
+			   << json_int("magic", av->get_property(Actor::magic)) << ','
+			   << json_int("mana", av->get_property(Actor::mana)) << ','
+			   << json_int("experience", av->get_property(Actor::exp)) << ','
+			   << json_int("level", av->get_level()) << ','
+			   << json_int("training_points", av->get_property(Actor::training)) << '}';
 			// Party gold (shape 644). The agent needs to know what it can AFFORD.
 			os << ',' << json_int("gold",
 					av->count_objects(644, c_any_qual, c_any_framenum));
@@ -1961,7 +1972,9 @@ namespace LLM_agent {
 			Game_object_vector nearobjs;
 			Game_object::find_nearby(nearobjs, at, -1, 3, 128);
 			for (Game_object* o : nearobjs) {
-				if (o && o != av) {
+				// Not what a bystander is carrying - only companions' packs.
+				if (o && o != av
+					&& (!o->as_actor() || o->get_flag(Obj_flags::in_party))) {
 					if (Container_game_object* c = o->as_container()) {
 						roots.push_back(c);
 					}
@@ -2179,7 +2192,10 @@ namespace LLM_agent {
 			std::transform(wlow.begin(), wlow.end(), wlow.begin(), ::tolower);
 			const Tile_coord   at = av->get_tile();
 			Game_object_vector objs;
-			Game_object::find_nearby(objs, at, -1, 4, 128);
+			// A sign can be read from across the screen (the player double-
+			// clicks it wherever it hangs); 4 tiles missed signs hanging a
+			// few tiles off the road.
+			Game_object::find_nearby(objs, at, -1, 12, 128);
 			Game_object* best   = nullptr;
 			int          best_d = 1 << 30;
 			for (Game_object* obj : objs) {
@@ -2400,7 +2416,11 @@ namespace LLM_agent {
 			// Gather all containers nearby (bodies, bags, chests).
 			std::vector<Container_game_object*> conts;
 			for (Game_object* obj : objs) {
-				if (obj) {
+				// A living person is a container too (they carry things): not
+				// one to take from. "take key" found the key already in the
+				// Avatar's own pack, reported success, and left the key on
+				// the floor where it lay.
+				if (obj && !obj->as_actor()) {
 					if (Container_game_object* c = obj->as_container()) {
 						conts.push_back(c);
 					}
@@ -3918,7 +3938,13 @@ namespace LLM_agent {
 				}
 			}
 			const Tile_coord nt = npc->get_tile();
-			const int        d  = std::abs(nt.tx - at.tx) + std::abs(nt.ty - at.ty);
+			int              d  = std::abs(nt.tx - at.tx) + std::abs(nt.ty - at.ty);
+			// Several people share a name ("shopkeeper"): one who is awake
+			// before one asleep in bed, however near the sleeper is.
+			if (npc->get_flag(Obj_flags::asleep)
+				|| npc->get_schedule_type() == Schedule::sleep) {
+				d += 10000;
+			}
 			if (d < best_d) {
 				best_d = d;
 				best   = npc;

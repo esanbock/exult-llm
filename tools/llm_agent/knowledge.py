@@ -855,6 +855,13 @@ class KnowledgeBase:
         r = self.building_at(tx, ty) if indoors else None
         if r:
             r["visited"] = True
+        if indoors:
+            # One building is often on record twice with overlapping bounds
+            # (the Paws tavern as B24 and B33): standing indoors inside a
+            # record's box means you have been in it, whichever it is.
+            for o in self.buildings.values():
+                if o["x0"] <= tx <= o["x1"] and o["y0"] <= ty <= o["y1"]:
+                    o["visited"] = True
         for p in people or []:
             b = self.building_at(p.get("tx", -99), p.get("ty", -99))
             if b and p.get("name"):
@@ -867,7 +874,13 @@ class KnowledgeBase:
         """Where to walk to enter it: its nearest door, else its middle."""
         if r.get("doors"):
             d = min(r["doors"], key=lambda d: abs(d[0] - px) + abs(d[1] - py))
-            return d[0], d[1]
+            # Aim just INSIDE the door, not at the door: a walk to the door's
+            # own tile stops on the doorstep with the door still shut ("as
+            # close as you can get"), while a walk through it opens it.
+            cx, cy = (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
+            sx, sy = (cx > d[0]) - (cx < d[0]), (cy > d[1]) - (cy < d[1])
+            on_ns = d[1] in (r["y0"], r["y1"]) or abs(d[1] - cy) >= abs(d[0] - cx)
+            return (d[0], d[1] + 2 * sy) if on_ns and sy else (d[0] + 2 * sx, d[1])
         return (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
 
     def building_for_person(self, name: str):
@@ -910,7 +923,10 @@ class KnowledgeBase:
             seen = "; ".join(f"{who} ({','.join(str(h) for h in hrs)}h)"
                              for who, hrs in list(r.get("seen", {}).items())[:4])
             out.append(
-                f"{r['id']}: {r['looks_like']} at ({r['x0']}-{r['x1']},{r['y0']}-{r['y1']})"
+                f"{r['id']}: "
+                + (f"\"{r['sign']}\" (its sign; looks like a {r['looks_like']})"
+                   if r.get("sign") else f"{r['looks_like']}")
+                + f" at ({r['x0']}-{r['x1']},{r['y0']}-{r['y1']})"
                 + (" - you are INSIDE" if d == 0 else f", {d} tiles {ns + ew or 'here'}")
                 + (", 2 floors" if r.get("two_floors") else "")
                 + (f"; has: {items}" if items else "")
