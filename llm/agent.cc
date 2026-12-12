@@ -24,6 +24,8 @@
 
 #ifdef USE_LLM_AGENT
 
+#include "actions.h"
+#include "paths.h"
 #include "agent.h"
 
 #include "actors.h"
@@ -64,6 +66,28 @@
 #include <vector>
 
 using std::string;
+
+// Start the Avatar walking a path AND have the party come along. A mouse-driven
+// walk sets this on the action (Game_window::start_actor); walk_path_to_tile
+// alone does not, so the companions stood where they were while the agent
+// crossed the town and left by the gate without them.
+static bool agent_walk_to(
+		Actor* av, const Tile_coord& dest, int speed = 250, int delay = 0, int dist = 0,
+		int maxblk = 3) {
+	if (!av || !av->walk_path_to_tile(dest, speed, delay, dist, maxblk)) {
+		return false;
+	}
+	if (Actor_action* act = av->get_action()) {
+		act->set_get_party(true);
+	}
+	return true;
+}
+
+namespace LLM_agent {
+	bool door_is_closed(Game_object* obj);    // defined below
+	bool npc_out_of_sight(Actor* npc);          // defined below
+	bool Agent_server_running();                // agentserver.cc
+}
 
 namespace {
 
@@ -434,7 +458,7 @@ namespace {
 				}
 				if (info.is_door()) {
 					// '+' = closed door (can be opened), '/' = open door.
-					const bool closed = (obj->get_framenum() % 4) < 2;
+					const bool closed = LLM_agent::door_is_closed(obj);
 					plot(ot.tx, ot.ty, closed ? '+' : '/');
 					continue;
 				}
@@ -601,6 +625,11 @@ namespace LLM_agent {
 	// "read" action can return it even though the sign gump is modal and
 	// auto-dismissed.
 	std::string g_llm_last_sign_text;
+	// The map the avatar is holding up: open flag, the picture taken of it,
+	// and the object whose activation was put off until the reply was sent.
+	bool         g_llm_map_open = false;
+	std::string  g_llm_map_shot;
+	Game_object* g_llm_deferred_use = nullptr;
 
 	string screenshot();    // fwd decl (defined after handle_request)
 
@@ -627,8 +656,99 @@ namespace LLM_agent {
 			kinds[{-1, -1}];    // mark built even if nothing matched
 		}
 		auto it = kinds.find({shape, frame});
-		return (it != kinds.end() && it->second.size() == 1) ? *it->second.begin()
-															 : std::string();
+		if (it == kinds.end() || it->second.empty()) {
+			return std::string();
+		}
+		if (it->second.size() == 1) {
+			return *it->second.begin();
+		}
+		// Several creatures share this body ("gargoyle", "winged gargoyle"):
+		// if one name is part of all the others, that is what it is; else
+		// offer the (few) candidates rather than a bare "body".
+		for (const auto& cand : it->second) {
+			bool all = true;
+			for (const auto& other : it->second) {
+				if (other.find(cand) == std::string::npos) {
+					all = false;
+					break;
+				}
+			}
+			if (all) {
+				return cand;
+			}
+		}
+		if (it->second.size() <= 3) {
+			std::string joined;
+			for (const auto& nm : it->second) {
+				joined += (joined.empty() ? "" : " or ") + nm;
+			}
+			return joined;
+		}
+		return std::string();
+	}
+
+	// Is this door closed? Exult's is_closed_door() asks whether the tiles at
+	// both ends of the door's footprint are occupied (wall when it is shut;
+	// the open passage when it has swung open). But "occupied" counts PEOPLE:
+	// standing in an open doorway made it read closed. Someone standing on
+	// one of those tiles proves it is floor, i.e. the door is open.
+	// Can the player see this person? Exult draws roofs over every building
+	// while the avatar is outdoors, so someone under a roof is not on screen
+	// (the agent talked to the Mayor through the town hall wall from 14 tiles
+	// away). Once the avatar is indoors the roofs come off. Companions are
+	// always known.
+	bool npc_out_of_sight(Actor* npc) {
+		Game_window* gwin = Game_window::get_instance();
+		if (!gwin || !npc || gwin->is_main_actor_inside()
+			|| npc->get_flag(Obj_flags::in_party)) {
+			return false;
+		}
+		Map_chunk* chunk = npc->get_chunk();
+		if (!chunk) {
+			return false;
+		}
+		const Tile_coord t = npc->get_tile();
+		if (chunk->is_roof(t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, t.tz) >= 31) {
+			return false;
+		}
+		// Under cover, but still in plain view through an open door or arch
+		// (the gate guard stands under the gatehouse): a clear straight line
+		// to them means you can see them.
+		Actor* av = gwin->get_main_actor();
+		return !(av && Fast_pathfinder_client::is_straight_path(av, npc));
+	}
+
+	bool door_is_closed(Game_object* obj) {
+		if (!obj || !obj->is_closed_door()) {
+			return false;
+		}
+		const Shape_info& info  = obj->get_info();
+		const int         frame = obj->get_framenum();
+		const int         xt    = info.get_3d_xtiles(frame);
+		const int         yt    = info.get_3d_ytiles(frame);
+		const Tile_coord  d     = obj->get_tile();
+		Tile_coord        before;
+		Tile_coord        after;
+		if (xt > yt) {
+			before = d + Tile_coord(-xt, 0, 0);
+			after  = d + Tile_coord(1, 0, 0);
+		} else {
+			before = d + Tile_coord(0, -yt, 0);
+			after  = d + Tile_coord(0, 1, 0);
+		}
+		Actor_vector actors;
+		Game_object::find_nearby_actors(actors, d, c_any_shapenum, 4);
+		for (Actor* a : actors) {
+			if (!a) {
+				continue;
+			}
+			const Tile_coord t = a->get_tile();
+			if ((t.tx == before.tx && t.ty == before.ty)
+				|| (t.tx == after.tx && t.ty == after.ty)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	std::string agent_obj_name(Game_object* obj) {
@@ -709,6 +829,24 @@ namespace LLM_agent {
 			os << ',' << json_int("gold",
 					av->count_objects(644, c_any_qual, c_any_framenum));
 			os << ',' << json_bool("dead", av->is_dead());
+			// What ails the Avatar (the player sees a green glow when
+			// poisoned; the agent saw only its health dropping).
+			os << ",\"conditions\":[";
+			{
+				static const struct { int flag; const char* name; } _conds[] = {
+					{Obj_flags::poisoned, "poisoned"}, {Obj_flags::asleep, "asleep"},
+					{Obj_flags::paralyzed, "paralyzed"}, {Obj_flags::cursed, "cursed"},
+					{Obj_flags::charmed, "charmed"}, {Obj_flags::invisible, "invisible"},
+					{Obj_flags::protection, "protected"}};
+				bool cf = true;
+				for (const auto& c : _conds) {
+					if (av->get_flag(c.flag)) {
+						os << (cf ? "" : ",") << '"' << c.name << '"';
+						cf = false;
+					}
+				}
+			}
+			os << ']';
 			// ALWAYS-ON inventory: what the Avatar is wearing (per slot) and
 			// carrying. A human always sees their pack; without this the agent
 			// acts blind to its own items (doesn't know it holds a key, the
@@ -716,7 +854,7 @@ namespace LLM_agent {
 			{
 				static const struct { int slot; const char* name; } _slots[] = {
 					{head, "head"}, {torso, "torso"}, {legs, "legs"},
-					{feet, "feet"}, {rhand, "weapon"}, {lhand, "otherhand"},
+					{feet, "feet"}, {lhand, "weapon"}, {rhand, "otherhand"},
 					{belt, "belt"}, {amulet, "amulet"}, {cloak, "cloak"},
 					{gloves, "gloves"}, {lfinger, "ring"}};
 				os << ',' << "\"worn\":{";
@@ -779,6 +917,42 @@ namespace LLM_agent {
 		// into a building. Lets the agent tell inside a building from just
 		// outside its door.
 		os << ',' << json_bool("indoors", gwin->is_main_actor_inside());
+		// The party, wherever they are: companions drop out of "nearby" when
+		// they lag behind or get stuck, and the agent then thinks it is alone.
+		os << ",\"party_members\":[";
+		if (av) {
+			Actor*          party[9];
+			const int       cnt = gwin->get_party(party, 0);
+			const Tile_coord at = av->get_tile();
+			for (int i = 0; i < cnt; ++i) {
+				Actor* m = party[i];
+				if (!m) {
+					continue;
+				}
+				const Tile_coord mt = m->get_tile();
+				os << (i ? "," : "") << '{' << json_str("name", m->get_name()) << ','
+				   << json_int("dx", mt.tx - at.tx) << ',' << json_int("dy", mt.ty - at.ty)
+				   << ',' << json_int("hp", m->get_property(Actor::health)) << ','
+				   << json_int("max_hp", m->get_property(Actor::strength)) << ','
+				   << json_int("food", m->get_property(Actor::food_level)) << ','
+				   << json_bool("poisoned", m->get_flag(Obj_flags::poisoned)) << ','
+				   << json_bool("asleep", m->get_flag(Obj_flags::asleep)) << ','
+				   << json_str("mode", m->get_schedule_type() == Schedule::follow_avatar
+											   ? "following you"
+											   : m->get_schedule_type() == Schedule::wait
+													 ? "told to WAIT"
+													 : m->get_schedule_type() == Schedule::combat
+														   ? "fighting"
+														   : "doing something else")
+				   << ',' << json_int("schedule", m->get_schedule_type()) << ','
+				   << json_bool("dead", m->is_dead()) << '}';
+			}
+		}
+		os << ']';
+		os << ',' << json_bool("map_open", g_llm_map_open);
+		if (g_llm_map_open && !g_llm_map_shot.empty()) {
+			os << ',' << json_str("map_image", g_llm_map_shot);
+		}
 		// A container/body gump (or menu) is open, which blocks movement until
 		// you take what you want and "close" it.
 		{
@@ -840,7 +1014,7 @@ namespace LLM_agent {
 			}
 			std::vector<std::pair<int, Actor*>> sorted;
 			for (Actor* npc : actors) {
-				if (!npc || npc == av) {
+				if (!npc || npc == av || npc_out_of_sight(npc)) {
 					continue;
 				}
 				const Tile_coord nt = npc->get_tile();
@@ -861,6 +1035,7 @@ namespace LLM_agent {
 				first = false;
 				os << '{';
 				os << json_str("name", npc->get_name());
+				os << ',' << json_int("num", npc->get_npc_num());
 				os << ',' << json_int("tx", nt.tx);
 				os << ',' << json_int("ty", nt.ty);
 				os << ',' << json_int("dx", nt.tx - at.tx);
@@ -1143,6 +1318,62 @@ namespace LLM_agent {
 					"show only for YOUR floor; items and people show on any level "
 					"(use stairs/ladders E to reach a different level).");
 			os << ',' << json_str("grid", grid);
+			// Streets: a person sees cobbled roads and follows them; the
+			// walkability grid can't tell a street from a lawn. Same window
+			// as the grid: '=' = paved (cobblestone/sidewalk/rut), '.' = not.
+			{
+				std::string     road;
+				std::string     ground;
+				std::map<std::string, int> terrain;
+				Game_map*       gmap = gwin->get_map();
+				const Tile_coord a   = av->get_tile();
+				for (int dy = -ry; dy <= ry; ++dy) {
+					for (int dx = -rx; dx <= rx; ++dx) {
+						const int tx = (a.tx + dx + c_num_tiles) % c_num_tiles;
+						const int ty = (a.ty + dy + c_num_tiles) % c_num_tiles;
+						char      c  = '.';
+						Map_chunk* ch = gmap ? gmap->get_chunk(tx / c_tiles_per_chunk,
+															   ty / c_tiles_per_chunk)
+											 : nullptr;
+						if (ch) {
+							const ShapeID fl = ch->get_flat(tx % c_tiles_per_chunk,
+															ty % c_tiles_per_chunk);
+							const int     sn = fl.get_shapenum();
+							const char*   nm = sn >= 0 ? get_item_name(sn) : nullptr;
+							if (nm) {
+								const std::string s(nm);
+								terrain[s]++;
+								if (dx == 0 && dy == 0) {
+									ground = s;
+								}
+								if (s == "cobblestone" || s == "sidewalk" || s == "rut") {
+									c = '=';
+								} else if (s == "dirt" || s.find("road") != std::string::npos
+										   || s.find("path") != std::string::npos
+										   || s.find("trail") != std::string::npos) {
+									c = '-';    // unpaved road
+								} else if (s.find("swamp") != std::string::npos
+										   || fl.get_info().is_poisonous()) {
+									c = '%';    // swamp: poisons whoever wades in
+								}
+							}
+						}
+						road.push_back(c);
+					}
+					if (dy < ry) {
+						road.push_back('\n');
+					}
+				}
+				os << ',' << json_str("road_grid", road);
+				os << ',' << json_str("ground", ground);
+				os << ",\"terrain_seen\":{";
+				bool tf = true;
+				for (const auto& [tn, cnt] : terrain) {
+					os << (tf ? "" : ",") << '"' << json_escape(tn) << "\":" << cnt;
+					tf = false;
+				}
+				os << '}';
+			}
 		}
 
 		// Nearby doors (with open/closed state) so the agent can plan routes
@@ -1165,8 +1396,11 @@ namespace LLM_agent {
 				// Closed iff the door's tile blocks a walker (the frame-number
 				// guess was wrong for some door shapes: reported closed after
 				// the avatar had opened it and walked through).
-				Tile_coord dt = ot;
-				const bool closed = Map_chunk::is_blocked(dt, 1, MOVE_WALK, 0, 0);
+				// Exult's own test (the one its pathfinder uses to decide a
+				// door needs opening). The "door tile blocks a walker" test
+				// said closed for an OPEN door too - the open leaf still
+				// stands on that tile.
+				const bool closed = door_is_closed(obj);
 				if (!first) {
 					os << ',';
 				}
@@ -1242,7 +1476,14 @@ namespace LLM_agent {
 						os << ',';
 					}
 					afirst = false;
-					os << '{' << json_str("who", who) << ',' << json_str("said", txt) << '}';
+					os << '{' << json_str("who", who) << ',' << json_str("said", txt);
+					if (av) {
+						const Tile_coord st = act->get_tile();
+						const Tile_coord pt = av->get_tile();
+						os << ',' << json_int("dx", st.tx - pt.tx);
+						os << ',' << json_int("dy", st.ty - pt.ty);
+					}
+					os << '}';
 				}
 			}
 		}
@@ -1300,6 +1541,11 @@ namespace LLM_agent {
 		// silently no-op'ing (which left it stuck with no feedback). Allowed
 		// while talking: answer/continue/dismiss/set_number, plus harmless
 		// wait and read-only/meta tools that don't move the world.
+		if (g_llm_map_open && type != "close" && type != "wait" && type != "save"
+			&& type != "screenshot" && type != "play_music") {
+			return "{\"ok\":false,\"error\":\"you are holding your map open - "
+				   "'close' it first\",\"map_open\":true}";
+		}
 		{
 			Usecode_machine* uc = gwin->get_usecode();
 			Conversation*    conv = uc ? uc->get_conversation() : nullptr;
@@ -1561,7 +1807,7 @@ namespace LLM_agent {
 				const char* name;
 			} slots[] = {
 					{head, "head"},     {torso, "torso"},   {legs, "legs"},
-					{feet, "feet"},     {rhand, "weapon"},  {lhand, "shield/hand"},
+					{feet, "feet"},     {lhand, "weapon"},  {rhand, "shield/hand"},
 					{belt, "belt"},     {amulet, "amulet"}, {cloak, "cloak"},
 					{gloves, "gloves"}, {lfinger, "ring"},  {backpack, "backpack"}};
 			std::ostringstream inv;
@@ -1656,6 +1902,20 @@ namespace LLM_agent {
 		if (type == "close") {
 			// Close any open gump (e.g. a searched body/container) - equivalent
 			// to pressing the checkmark/close on the gump.
+			if (g_llm_map_open) {
+				// The map waits for a click anywhere: give it one.
+				SDL_Event ev     = {};
+				ev.type          = SDL_EVENT_MOUSE_BUTTON_DOWN;
+				ev.button.button = SDL_BUTTON_LEFT;
+				ev.button.down   = true;
+				ev.button.x      = 10;
+				ev.button.y      = 10;
+				SDL_PushEvent(&ev);
+				ev.type        = SDL_EVENT_MOUSE_BUTTON_UP;
+				ev.button.down = false;
+				SDL_PushEvent(&ev);
+				return "{\"ok\":true,\"did\":\"close\",\"closed\":\"map\"}";
+			}
 			Gump_manager* gm = gwin->get_gump_man();
 			if (gm && gm->showing_gumps(true)) {
 				gm->close_all_gumps();
@@ -2443,8 +2703,9 @@ namespace LLM_agent {
 					return "{\"ok\":true,\"did\":\"goto\",\"arrived\":true,"
 						   + json_int("tx", at.tx) + "," + json_int("ty", at.ty)
 						   + ",\"note\":\"you are here, right next to the target - "
-						     "you have arrived. To learn about it 'look'; to "
-						     "interact use open/take/talk/use as appropriate.\"}";
+						     "you have arrived. A sign, book, scroll or plaque: "
+						     "'read' it. Otherwise 'look' to learn about it, or "
+						     "open/take/talk/use as appropriate.\"}";
 				}
 			}
 			// Z-LAYER RESOLUTION: only when the caller did NOT give an explicit
@@ -2483,7 +2744,7 @@ namespace LLM_agent {
 			}
 			long speed = 200;
 			get_int(action_json, "speed", speed);
-			if (av->walk_path_to_tile(dest, static_cast<int>(speed))) {
+			if (agent_walk_to(av, dest, static_cast<int>(speed))) {
 				return "{\"ok\":true,\"did\":\"goto\"," + json_int("tx", dest.tx) + ","
 					   + json_int("ty", dest.ty) + "}";
 			}
@@ -2497,7 +2758,7 @@ namespace LLM_agent {
 			// unaffected. Replaces the old descend-escape band-aid.
 			if (!tz_was_explicit && at.tz > 0 && dest.tz != 0) {
 				Tile_coord ground_dest(dest.tx, dest.ty, 0);
-				if (av->walk_path_to_tile(ground_dest, static_cast<int>(speed))) {
+				if (agent_walk_to(av, ground_dest, static_cast<int>(speed))) {
 					return "{\"ok\":true,\"did\":\"goto\",\"descended\":true,"
 						   + json_int("tx", ground_dest.tx) + ","
 						   + json_int("ty", ground_dest.ty) + "}";
@@ -2527,7 +2788,7 @@ namespace LLM_agent {
 				}
 				if (door) {
 					door->activate();    // open it
-					if (av->walk_path_to_tile(dest, static_cast<int>(speed))) {
+					if (agent_walk_to(av, dest, static_cast<int>(speed))) {
 						return "{\"ok\":true,\"did\":\"goto\",\"opened_door\":true,"
 							   + json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + "}";
 					}
@@ -2560,7 +2821,18 @@ namespace LLM_agent {
 						if (wp.tx == at.tx && wp.ty == at.ty) {
 							continue;
 						}
-						if (av->walk_path_to_tile(wp, static_cast<int>(speed))) {
+						if (agent_walk_to(av, wp, static_cast<int>(speed))) {
+							if (std::max(std::abs(wp.tx - dest.tx), std::abs(wp.ty - dest.ty)) <= 1) {
+								// The target tile itself is blocked (a sign
+								// post, a table) and we are walking to the
+								// tile beside it: that IS arriving.
+								return "{\"ok\":true,\"did\":\"goto\",\"arrived\":true,"
+									   + json_int("tx", wp.tx) + "," + json_int("ty", wp.ty)
+									   + ",\"note\":\"walking right up to the target "
+									     "(you will stand next to it). A sign, book or "
+									     "scroll: 'read' it. Otherwise 'look', or "
+									     "open/take/talk/use as appropriate.\"}";
+							}
 							return "{\"ok\":true,\"did\":\"goto\",\"partial\":true,"
 								   + json_int("tx", wp.tx) + "," + json_int("ty", wp.ty)
 								   + "," + json_int("toward_tx", dest.tx) + ","
@@ -2688,6 +2960,18 @@ namespace LLM_agent {
 					return "{\"ok\":false,\"error\":\"the " + json_escape(onm)
 						   + " is LOCKED. Try 'unlock' (uses a key you carry) or a "
 						     "lockpick on it.\",\"locked\":true}";
+				}
+			}
+			if (is_door_t) {
+				// "open" on a door that is already open used to CLOSE it
+				// (activate() toggles) and still report "opened" - the agent
+				// shut itself in. Same passability test as the "doors" list.
+				if (!door_is_closed(best)) {
+					return "{\"ok\":true,\"did\":\"open\",\"target\":\""
+						   + json_escape(onm) + "\",\"kind\":\"door\","
+						     "\"already_open\":true,\"note\":\"this door is "
+						     "ALREADY OPEN - nothing changed. Walk through it "
+						     "(goto a tile on the other side).\"}";
 				}
 			}
 			best->activate();    // toggles a door; opens a container/body
@@ -2843,12 +3127,31 @@ namespace LLM_agent {
 			// If not found in the world (and a name was given), also check the
 			// avatar's OWN inventory - a human double-clicks carried items too
 			// (drink a potion, read a scroll, use a tool/sextant in the pack).
+			Actor* item_owner = nullptr;    // companion carrying it, if any
 			if (!best && !wlow.empty()) {
 				Container_game_object* pack = av->get_readied(backpack)
 						? av->get_readied(backpack)->as_container()
 						: nullptr;
+				// Then the companions' own things (Iolo's beef, Spark's
+				// grapes): the player opens their packs just as freely.
+				std::vector<std::pair<Container_game_object*, Actor*>> roots;
 				if (pack) {
-					std::vector<Container_game_object*> stack{pack};
+					roots.emplace_back(pack, nullptr);
+				}
+				{
+					Actor*    party[9];
+					const int cnt = gwin->get_party(party, 0);
+					for (int i = 0; i < cnt; ++i) {
+						if (party[i]) {
+							roots.emplace_back(party[i], party[i]);
+						}
+					}
+				}
+				for (auto& [root, owner] : roots) {
+					if (best) {
+						break;
+					}
+					std::vector<Container_game_object*> stack{root};
 					while (!stack.empty() && !best) {
 						Container_game_object* c = stack.back();
 						stack.pop_back();
@@ -2858,7 +3161,8 @@ namespace LLM_agent {
 							std::string l = inner->get_name();
 							std::transform(l.begin(), l.end(), l.begin(), ::tolower);
 							if (!l.empty() && l.find(wlow) != std::string::npos) {
-								best = inner;
+								best       = inner;
+								item_owner = owner;
 								break;
 							}
 							if (Container_game_object* ic = inner->as_container()) {
@@ -2895,12 +3199,25 @@ namespace LLM_agent {
 					   "(stand next to the well/lever/winch/etc. and try again)\"}";
 			}
 			const std::string nm = best->get_name();
+			{
+				// A map is LOOKED AT, and stays up until put away. Activating
+				// it blocks until then, so reply first and unfold it after
+				// (as "talk" does).
+				std::string ml = nm;
+				std::transform(ml.begin(), ml.end(), ml.begin(), ::tolower);
+				if (ml == "map" || ml.find(" map") != std::string::npos) {
+					g_llm_deferred_use = best;
+					return "@USE@" + nm;
+				}
+			}
 			// Many items then ask the player to CLICK a target (food: "who
 			// eats?", potions, keys, tools). With no mouse that click never
 			// comes and the engine blocks forever - every hungry "use bread"
 			// timed out. Pre-answer it with Exult's own click intercept: the
 			// avatar, or the person named in "on" (feed Iolo).
-			Game_object* target = av;
+			// A companion's own food is eaten by that companion unless told
+			// otherwise.
+			Game_object* target = item_owner ? static_cast<Game_object*>(item_owner) : av;
 			string on;
 			if (get_string(action_json, "on", on) && !on.empty()) {
 				std::string olow = on;
@@ -3193,7 +3510,7 @@ namespace LLM_agent {
 			bool committed = false;
 			for (const Cand& c : cands) {
 				// walk_path_to_tile returns true only if a real A* path exists.
-				if (av->walk_path_to_tile(Tile_coord(c.tx, c.ty, c.z),
+				if (agent_walk_to(av, Tile_coord(c.tx, c.ty, c.z),
 										  1000 / 4, 0)) {
 					best_tx = c.tx;
 					best_ty = c.ty;
@@ -3299,7 +3616,7 @@ namespace LLM_agent {
 				}
 			}
 
-			const bool walking = av->walk_path_to_tile(
+			const bool walking = agent_walk_to(av, 
 					dest, static_cast<int>(speed));
 			string r = "{\"ok\":true,\"did\":\"move\",";
 			r += json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + ",";
@@ -3575,7 +3892,7 @@ namespace LLM_agent {
 		Actor*           best = nullptr;
 		int              best_d = 1 << 30;
 		for (Actor* npc : npcs) {
-			if (!npc || npc == av || npc->is_dead()) {
+			if (!npc || npc == av || npc->is_dead() || npc_out_of_sight(npc)) {
 				continue;
 			}
 			if (!name.empty()) {
@@ -3615,7 +3932,19 @@ namespace LLM_agent {
 		std::string seen;
 		Actor* av = gwin ? gwin->get_main_actor() : nullptr;
 		for (Actor* a : npcs) {
-			if (a && a != av && !a->is_dead() && !a->get_name().empty()) {
+			if (a && a != av && !a->is_dead() && npc_out_of_sight(a) && !name.empty()) {
+				std::string l = a->get_name();
+				std::string w = name;
+				std::transform(l.begin(), l.end(), l.begin(), ::tolower);
+				std::transform(w.begin(), w.end(), w.begin(), ::tolower);
+				if (l.find(w) != std::string::npos) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(
+							"You can't see " + a->get_name() + " from out here - "
+							"they are inside a building. Go in through its door "
+							"first, then talk.") + "\"}";
+				}
+			}
+			if (a && a != av && !a->is_dead() && !a->get_name().empty() && !npc_out_of_sight(a)) {
 				seen += (seen.empty() ? "" : ", ") + a->get_name();
 			}
 		}
@@ -3626,6 +3955,16 @@ namespace LLM_agent {
 				+ (seen.empty() ? std::string("nobody") : seen)
 				+ ". To find someone, ask others where they are or look for "
 				"them at home, work or the inn.") + "\"}";
+	}
+
+	// Run the activation that "use" put off (see @USE@): blocks while the map
+	// is up, the bridge being serviced from the engine's click loop meanwhile.
+	void run_deferred_use() {
+		Game_object* obj  = g_llm_deferred_use;
+		g_llm_deferred_use = nullptr;
+		if (obj) {
+			obj->activate(Usecode_machine::double_click);
+		}
 	}
 
 	bool begin_conversation(const string& name) {
@@ -3658,6 +3997,31 @@ namespace LLM_agent {
 // text without needing the LLM_agent namespace.
 void LLM_agent_set_last_sign_text(const std::string& text) {
 	LLM_agent::g_llm_last_sign_text = text;
+}
+
+void LLM_agent_map_opened() {
+	if (!LLM_agent::Agent_server_running()) {
+		return;
+	}
+	// Any click already waiting would close the map at once.
+	SDL_FlushEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP);
+	LLM_agent::g_llm_map_shot.clear();
+	Game_window* gwin = Game_window::get_instance();
+	if (gwin && gwin->get_win()) {
+		const std::string path = get_system_path("<SAVEGAME>") + "/agent_map.png";
+		SDL_IOStream*     dst  = SDL_IOFromFile(path.c_str(), "wb");
+		if (dst) {
+			gwin->get_win()->show();
+			if (gwin->get_win()->screenshot(dst, false)) {
+				LLM_agent::g_llm_map_shot = path;
+			}
+		}
+	}
+	LLM_agent::g_llm_map_open = true;
+}
+
+void LLM_agent_map_closed() {
+	LLM_agent::g_llm_map_open = false;
 }
 
 #endif /* USE_LLM_AGENT */

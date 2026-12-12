@@ -93,6 +93,10 @@ extern Usecode_value no_ret;
 // Defined in llm/agent.cc - stashes the most recent sign text for the "read"
 // agent action.
 void LLM_agent_set_last_sign_text(const std::string& text);
+// Defined in llm/agent.cc. The agent's map stays up until the agent puts it
+// away: note that it is open (and keep a picture of it), then that it closed.
+void LLM_agent_map_opened();
+void LLM_agent_map_closed();
 #endif
 
 static Game_object* sailor = nullptr;    // The current barge captain.  Maybe
@@ -1603,7 +1607,14 @@ USECODE_INTRINSIC(display_map) {
 	int     yy;
 	{
 		Paint_map map(&msid, loc);
+#ifdef USE_LLM_AGENT
+		map.paint();
+		LLM_agent_map_opened();
+#endif
 		Get_click(xx, yy, Mouse::hand, nullptr, false, &map);
+#ifdef USE_LLM_AGENT
+		LLM_agent_map_closed();
+#endif
 	}
 	gwin->paint();
 	if (touchui != nullptr) {
@@ -1705,7 +1716,14 @@ USECODE_INTRINSIC(display_map_ex) {
 	int     yy;
 	{
 		Paint_map map(&msid, loc);
+#ifdef USE_LLM_AGENT
+		map.paint();
+		LLM_agent_map_opened();
+#endif
 		Get_click(xx, yy, Mouse::hand, nullptr, false, &map);
+#ifdef USE_LLM_AGENT
+		LLM_agent_map_closed();
+#endif
 	}
 	gwin->paint();
 	if (touchui != nullptr) {

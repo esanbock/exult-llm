@@ -62,6 +62,11 @@ class KnowledgeBase:
         # Persistent, monotonic turn counter (survives restarts) so action-log
         # turn numbers always increase across runs.
         self.turn_counter: int = 0
+        # NPC number (from the engine) -> the name we last saw it under, so a
+        # "peasant" who becomes "Petre" once met is known to be one person.
+        self.npc_ids: dict = {}
+        # Turn the agent last rewrote its plot summary (None = unknown/old).
+        self.plot_summary_turn = None
         # The quest the agent has declared it is currently working on (via the
         # set_current_quest tool). Tagged onto action-log entries.
         self.current_quest: "str | None" = None
@@ -109,6 +114,8 @@ class KnowledgeBase:
                 "action_history": self.action_history,
                 "current_quest": self.current_quest,
                 "turn_counter": self.turn_counter,
+                "npc_ids": self.npc_ids,
+                "plot_summary_turn": self.plot_summary_turn,
                 "visited_cells": self.visited_cells,
                 "places": self.places,
                 "hints": self.hints,
@@ -154,6 +161,8 @@ class KnowledgeBase:
             kb.leads = list(data.get("leads", []))
             kb.opened_things = list(data.get("opened_things", []))
             kb.buildings = dict(data.get("buildings", {}))
+            kb.npc_ids = dict(data.get("npc_ids", {}))
+            kb.plot_summary_turn = data.get("plot_summary_turn")
             # Re-read what people said, so leads the tracker learned to spot
             # later (e.g. "the key to Father's chest") aren't lost for
             # dialogue heard before it existed. Resolved ones are skipped.
@@ -334,8 +343,6 @@ class KnowledgeBase:
         if active:
             top = "; ".join(f"{q.get('title')}(P{q.get('priority',5)})" for q in active[:4])
             parts.append("Your open goals: " + top + ".")
-        if self.episodic_summary:
-            parts.append("Story so far: " + self.episodic_summary[-260:])
         if self.places:
             named = [p.get("name") for p in list(self.places.values())[:6] if p.get("name")]
             if named:
@@ -873,13 +880,27 @@ class KnowledgeBase:
                     best = (len(hrs), r)
         return best[1] if best else None
 
+    _WILD = ("evergreen", "tree", "bush", "rock", "cattails", "water", "weeds",
+             "grass", "mud", "stump", "log", "flower", "plant", "boulder")
+
+    def is_not_a_building(self, r: dict) -> bool:
+        """A tree canopy or rock overhang also covers ground like a roof does:
+        a small 'building' holding nothing but trees and rocks is scenery."""
+        names = [str(k).strip().lower() for k in (r.get("contents") or {})]
+        if r.get("visited") or r.get("seen"):
+            return False
+        small = min(r.get("x1", 0) - r.get("x0", 0), r.get("y1", 0) - r.get("y0", 0)) < 8
+        wild = bool(names) and all(any(w in n for w in self._WILD) for n in names)
+        return wild or (small and not names)
+
     def buildings_view(self, px: int, py: int, limit: int = 8) -> list:
         def dist(r):
             cx = min(max(px, r["x0"]), r["x1"])
             cy = min(max(py, r["y0"]), r["y1"])
             return max(abs(cx - px), abs(cy - py))
         out = []
-        for r in sorted(self.buildings.values(), key=dist)[:limit]:
+        real = [r for r in self.buildings.values() if not self.is_not_a_building(r)]
+        for r in sorted(real, key=dist)[:limit]:
             d = dist(r)
             cx, cy = (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
             ns = "N" if cy < py - 2 else ("S" if cy > py + 2 else "")
@@ -1579,6 +1600,7 @@ class KnowledgeBase:
         if not text:
             return
         self.episodic_summary = text[:self.PLOT_SUMMARY_MAX]
+        self.plot_summary_turn = self.turn_counter
 
     # Phrases whose presence makes an old dialogue line worth preserving as gist
     # when it scrolls out of the raw window (clues/tasks), vs. dropping chit-chat.

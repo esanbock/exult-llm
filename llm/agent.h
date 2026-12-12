@@ -64,6 +64,8 @@ namespace LLM_agent {
 	// loop polls the agent server, so answers still flow.  The server calls
 	// this AFTER acking the request so the client isn't blocked.
 	bool begin_conversation(const std::string& name);
+	// Run the object activation that a "use" put off until its reply was sent.
+	void run_deferred_use();
 }    // namespace LLM_agent
 
 #endif /* USE_LLM_AGENT */

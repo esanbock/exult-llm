@@ -361,6 +361,11 @@ namespace LLM_agent {
 				const bool ok = LLM_agent::begin_conversation(name);
 				queue_reply(ok ? "{\"event\":\"conversation_ended\"}"
 							   : "{\"event\":\"conversation_failed\"}");
+			} else if (reply.rfind("@USE@", 0) == 0) {
+				// A map: ack, then unfold it (blocks until it is put away).
+				queue_reply("{\"ok\":true,\"did\":\"use\",\"object\":\""
+							+ reply.substr(5) + "\",\"map_open\":true}");
+				LLM_agent::run_deferred_use();
 			} else {
 				queue_reply(reply);
 			}

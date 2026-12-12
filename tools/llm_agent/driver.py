@@ -218,7 +218,9 @@ accumulates over time. Use "recall" with a topic name to review all your notes.
 
 You should also MAINTAIN A RUNNING PLOT SUMMARY: include an optional
 "plot_summary" field (<=1000 chars) in your reply to record the overall story so
-far - who and what matter, key clues, and your current objective. It replaces
+far - who and what matter, key clues, and your current objective. Do NOT put
+where you are standing right now, or that you are stuck, in it: that goes stale
+within a few turns and then misleads you. It replaces
 the previous summary and is ALWAYS kept in your context as "story_so_far", so
 update it whenever something important happens (you'll also be reminded
 periodically). For finer detail you have the recall/quests tools.
@@ -839,6 +841,10 @@ def _dir_word(dx: int, dy: int) -> str:
     """Compass word for a tile delta (north = -y). '' if on top of it."""
     ns = "north" if dy < 0 else ("south" if dy > 0 else "")
     ew = "east" if dx > 0 else ("west" if dx < 0 else "")
+    if (dx or dy) and abs(dy) >= 3 * abs(dx):
+        ew = ""
+    elif (dx or dy) and abs(dx) >= 3 * abs(dy):
+        ns = ""
     return (ns + ew) or "right here"
 
 
@@ -893,6 +899,12 @@ def describe_room(state: dict, place: str = "") -> str:
         sentences.append(f"You are in {place}.")
     elif (p.get("tz", 0) or 0) >= _STOREY:
         sentences.append("You are up high, on a wall-top or upper floor.")
+    elif state.get("indoors") is False:
+        # Say it outright: with only "You look around." the model kept trying
+        # to "leave the building" while standing in the street.
+        sentences.append("You are OUTDOORS, in the open - not inside any building.")
+    elif state.get("indoors"):
+        sentences.append("You are indoors, under a roof.")
     else:
         sentences.append("You are outdoors." if not objs else "You look around.")
 
@@ -953,7 +965,7 @@ def describe_room(state: dict, place: str = "") -> str:
 
     # A couple of loose items worth grabbing (not owned, not scenery-ish).
     _scenery = ("wall", "tree", "fence", "roof", "floor", "window", "shutters",
-                "curtain", "grass", "post", "pillar")
+                "curtain", "grass", "post", "pillar", "door")
     items = [o for o in objs if near(o, 8) and not o.get("owned")
              and not o.get("body") and not o.get("container")
              and o.get("name") and not any(s in o.get("name", "").lower() for s in _scenery)]
@@ -1056,6 +1068,192 @@ def _recognize_place(objects: list, nearby: list, state: dict = None) -> str:
     return ""
 
 
+# Kept even when they sit inside a building you're outside of: you can see a
+# door, a sign or a stair from the street.
+_SEEN_FROM_OUTSIDE = ("door", "sign", "gate", "stair", "ladder", "portcullis")
+
+
+def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
+    """Trim the raw observation to what a person at the screen would perceive.
+    Done once, right after observing, so the prompt, 'look', place memory and
+    recognition all work from the same picture.
+
+      * Things inside a building you are NOT in, that you couldn't walk to, are
+        hidden (the game draws a roof over them). The engine lists everything
+        in radius, so the agent "saw" a dagger on a table 17 tiles away through
+        two walls and nothing of the street it stood on.
+      * Window shutters are dropped: "open shutters" read as a way through.
+      * Overheard speech gets the speaker's direction and distance.
+      * An NPC the game has renamed (peasant -> Petre once met) is the same
+        person: merge the two memory records, keyed on the NPC's number.
+    """
+    if not isinstance(state, dict) or not state.get("player"):
+        return
+    pp = state["player"]
+    px, py = pp.get("tx", 0), pp.get("ty", 0)
+    reach = _reachable_offsets(state)
+    here = None
+    if kb is not None and state.get("indoors"):
+        try:
+            here = kb.building_at(px, py)
+        except Exception:
+            here = None
+    kept = []
+    for o in state.get("objects") or []:
+        low = (o.get("name") or "").lower()
+        if "shutter" in low:
+            continue
+        if (kb is not None and reach is not None
+                and not any(w in low for w in _SEEN_FROM_OUTSIDE)):
+            try:
+                b = kb.building_at(px + o.get("dx", 0), py + o.get("dy", 0))
+            except Exception:
+                b = None
+            if b is not None and b is not here and not _in_your_space(o, reach):
+                continue
+        if o.get("contents") and kb is not None:
+            # What is inside a closed chest is not visible: the engine listed
+            # a locked chest's contents from the floor below. Only containers
+            # we have opened ourselves show theirs.
+            _key = (px + o.get("dx", 0), py + o.get("dy", 0))
+            if _key not in getattr(kb, "opened_containers", ()):
+                o = {k: v for k, v in o.items() if k != "contents"}
+        kept.append(o)
+    if "objects" in state:
+        state["objects"] = kept
+
+    for a in state.get("ambient_speech") or []:
+        if isinstance(a, dict) and a.get("dx") is not None and "from" not in a:
+            dx, dy = a.pop("dx"), a.pop("dy", 0)
+            far = abs(dx) > 20 or abs(dy) > 14
+            a["from"] = (_compass(dx, dy)
+                         + (" tiles away, out of sight" if far else " tiles away"))
+
+    if kb is not None:
+        ids = kb.npc_ids
+        for n in state.get("nearby") or []:
+            num, nm = n.get("num"), n.get("name")
+            if not nm or not isinstance(num, int) or num <= 0:
+                continue
+            old = ids.get(str(num))
+            # generic role (lower-case) -> proper name: they told us who they are
+            if (old and old != nm and old[:1].islower() and nm[:1].isupper()
+                    and (kb.npcs.get(old) or {}).get("times_talked", 0) > 0):
+                kb.merge_npc(old, nm)
+                if session is not None and session.get("current_npc") == old:
+                    session["current_npc"] = nm
+                print(f"[npc] '{old}' is {nm} - merged their records")
+            ids[str(num)] = nm
+
+
+def _mark_opened_containers(state: dict, kb) -> None:
+    """Remember the containers within arm's reach as opened (their contents
+    may be shown from now on)."""
+    if kb is None:
+        return
+    pp = state.get("player") or {}
+    px, py = pp.get("tx", 0), pp.get("ty", 0)
+    seen = getattr(kb, "opened_containers", None)
+    if seen is None:
+        seen = kb.opened_containers = set()
+    for o in state.get("objects") or []:
+        if (o.get("container") or o.get("body")) and \
+                max(abs(o.get("dx", 99)), abs(o.get("dy", 99))) <= 3:
+            seen.add((px + o.get("dx", 0), py + o.get("dy", 0)))
+
+
+def _ways_out(state: dict, kb) -> str:
+    """Exits and streets, in words: where this building's doors are, and where
+    the paved street is and which way it runs. A person sees both at a glance;
+    the agent had neither (it walked north along a shop wall three times with
+    the door and the street right beside it to the east)."""
+    pp = state.get("player") or {}
+    px, py = pp.get("tx", 0), pp.get("ty", 0)
+    out = []
+    here = None
+    if kb is not None and state.get("indoors"):
+        try:
+            here = kb.building_at(px, py)
+        except Exception:
+            here = None
+    if here and here.get("doors"):
+        seen_doors = state.get("doors") or []
+        parts = []
+        for d in sorted(here["doors"],
+                        key=lambda d: abs(d[0] - px) + abs(d[1] - py))[:3]:
+            dx, dy = d[0] - px, d[1] - py
+            st = next((("closed - 'open' it first" if s.get("closed") else "open")
+                       for s in seen_doors
+                       if abs(s.get("dx", 99) - dx) <= 1 and abs(s.get("dy", 99) - dy) <= 1),
+                      "")
+            n = max(abs(dx), abs(dy))
+            parts.append(f"a door {n} tile{'s' if n != 1 else ''} to the "
+                         f"{_dir_word(dx, dy)} at ({d[0]},{d[1]})"
+                         + (f" [{st}]" if st else ""))
+        out.append("You are inside a building. The way out: " + "; ".join(parts)
+                   + ". Walls enclose the rest - goto a tile beyond the door to leave.")
+
+    rows = (state.get("road_grid") or "").split("\n")
+    if rows and rows[0]:
+        ry, rx = len(rows) // 2, len(rows[0]) // 2
+        road = {(x - rx, y - ry) for y, row in enumerate(rows)
+                for x, ch in enumerate(row) if ch in "=-"}
+        _dirt = sum(row.count("-") for row in rows) > sum(row.count("=") for row in rows)
+        _street = "road" if _dirt else "paved street"
+        # Swamp poisons whoever wades through it (seen live: the agent walked
+        # due north off the road into one and only saw its health dropping).
+        swamp = {(x - rx, y - ry) for y, row in enumerate(rows)
+                 for x, ch in enumerate(row) if ch == "%"}
+        if (0, 0) in swamp:
+            out.append("You are STANDING IN A SWAMP: it poisons anyone wading "
+                       "through without swamp boots - get out of it.")
+        elif len(swamp) >= 6:
+            _sw = min(swamp, key=lambda t: max(abs(t[0]), abs(t[1])))
+            out.append(f"SWAMP lies {max(abs(_sw[0]), abs(_sw[1]))} tiles to the "
+                       f"{_dir_word(*_sw)} (poisonous to wade through without "
+                       "swamp boots - go around it).")
+        reach = _reachable_offsets(state)
+        if reach is not None:
+            road &= reach          # the street you can actually walk to
+        if here:                   # a cobbled floor indoors is not a street
+            road = {(x, y) for (x, y) in road
+                    if not (here["x0"] <= px + x <= here["x1"]
+                            and here["y0"] <= py + y <= here["y1"])}
+        if road:
+            start = min(road, key=lambda t: (max(abs(t[0]), abs(t[1])), abs(t[0]) + abs(t[1])))
+            comp, stack = {start}, [start]
+            while stack:
+                x, y = stack.pop()
+                for i in (-1, 0, 1):
+                    for j in (-1, 0, 1):
+                        t = (x + i, y + j)
+                        if t in road and t not in comp:
+                            comp.add(t)
+                            stack.append(t)
+            if len(comp) >= 12:    # a real street, not a doorstep
+                runs = [w for w, hit in (
+                    ("north", any(y <= -ry + 1 for _, y in comp)),
+                    ("east", any(x >= rx - 1 for x, _ in comp)),
+                    ("south", any(y >= ry - 1 for _, y in comp)),
+                    ("west", any(x <= -rx + 1 for x, _ in comp))) if hit]
+                tail = (" It runs on to the " + " and ".join(
+                            [", ".join(runs[:-1]), runs[-1]] if len(runs) > 1 else runs) + "."
+                        if runs else " It ends within sight.")
+                d0 = max(abs(start[0]), abs(start[1]))
+                if d0 == 0 and not state.get("indoors"):
+                    out.append(f"You are standing on a {_street}." + tail)
+                elif d0 > 0:
+                    out.append(f"A {_street} is {d0} tile{'s' if d0 != 1 else ''} to the "
+                               f"{_dir_word(*start)} at ({px + start[0]},{py + start[1]})."
+                               + tail)
+                if len(out) and "street" in out[-1]:
+                    out[-1] += " Streets link the town's buildings - follow them to get around."
+                elif len(out) and " road" in out[-1]:
+                    out[-1] += (" Roads run from town to town - follow one rather "
+                                "than cutting across country.")
+    return " ".join(out)
+
+
 def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: str = "", alert: str = "", squeeze: int = 0) -> str:
     """Compact the observation to keep the prompt small and focused.
 
@@ -1112,6 +1310,12 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "gold": p.get("gold"),
             "food": p.get("food"),
             "dead": p.get("dead"),
+            **({"conditions": p.get("conditions")} if p.get("conditions") else {}),
+            **({"standing_on": state.get("ground")} if state.get("ground") else {}),
+            **({"land_around": ", ".join(
+                    k for k, _ in sorted((state.get("terrain_seen") or {}).items(),
+                                         key=lambda kv: -kv[1])[:6])}
+               if state.get("terrain_seen") and not state.get("indoors") else {}),
             # ALWAYS-ON inventory so the agent knows what it holds without
             # spending a turn on the 'inventory' tool (a human always sees this).
             "worn": p.get("worn") or {},
@@ -1129,11 +1333,13 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Zork-style narrated room description (LLMs read prose far better than a
         # coordinate table): where you are + people + actionable objects and
         # their state. Grounded in real fields; scenery de-prioritized.
-        **({"room_description": describe_room(state, _recognize_place(objects, nearby, state))}
+        **({"room_description": (describe_room(state, _recognize_place(objects, nearby, state))
+                                 + " " + _ways_out(state, kb)).strip()}
            if not in_convo else {}),
         "conversation_in_progress": in_convo,
         "conversation_active": state.get("conversation_active"),
-        "npc_text": state.get("npc_text") if in_convo else None,
+        "npc_text": ((state.get("_speech_so_far") or state.get("npc_text"))
+                     if in_convo else None),
         # SYNTHETIC CONTINUE: the model handles "pick an option from a list" well
         # but doesn't reliably reach for the separate `continue` action when an
         # NPC is mid-speech (no real choices). So when we're in a conversation
@@ -1144,8 +1350,25 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             (state.get("answers") or [])
             if (in_convo and (state.get("answers")))
             else (["(continue - the speaker has more to say; select this to hear it)"]
-                  if in_convo else [])
+                  if (in_convo and not state.get("number_prompt")) else [])
         ),
+        **({"number_question": (
+                "The game is asking you for a NUMBER between "
+                f"{state.get('number_min', 0)} and {state.get('number_max', 0)}"
+                + (f" (in steps of {state.get('number_step')})"
+                   if (state.get("number_step") or 1) > 1 else "")
+                + '. Reply with {"type":"set_number","value":N}. If the speaker '
+                "asked a question, N is your ANSWER to it - work it out from "
+                "what you know or carry (e.g. a map); a wrong number counts.")}
+           if state.get("number_prompt") else {}),
+        **({"parting_words": state["_parting_words"]}
+           if state.get("_parting_words") else {}),
+        **({"map_open": "You are holding your map open in front of you"
+                        + (" (picture attached)." if state.get("_map_pictured")
+                           else " - but you cannot see pictures, so you cannot "
+                                "read it.")
+                        + " It is put away when you do anything else."}
+           if state.get("map_open") else {}),
         "ambient_speech": state.get("ambient_speech") or [],
         "nearby": [
             {"name": n.get("name"),
@@ -1164,7 +1387,21 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         ],
         # Party companions are shown separately - they follow you and have no
         # new information, so do NOT "talk" to them to investigate.
-        "party": [n.get("name") for n in nearby if n.get("in_party") and n.get("name")],
+        "party": ([
+            (m.get("name") or "?")
+            + f" (hp {m.get('hp')}/{m.get('max_hp')}"
+            + (", POISONED" if m.get("poisoned") else "")
+            + (", HUNGRY - feed them: 'use' a food item with \"on\": their name"
+               if isinstance(m.get("food"), int) and m.get("food") <= 9 else "")
+            + (", asleep" if m.get("asleep") else "")
+            + (", DEAD" if m.get("dead") else "")
+            + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
+            + (", with you" if max(abs(m.get("dx", 0)), abs(m.get("dy", 0))) <= 12
+               else f", NOT with you: {_compass(m.get('dx', 0), m.get('dy', 0))} tiles away")
+            + ")"
+            for m in state.get("party_members")]
+            if state.get("party_members") is not None
+            else [n.get("name") for n in nearby if n.get("in_party") and n.get("name")]),
         "objects": [
             {"name": o.get("name"),
              "tx": p.get("tx", 0) + o.get("dx", 0),
@@ -1219,7 +1456,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # they're doing. Model the same felt sense, escalating with the streak,
         # and always offer concrete DIFFERENT actions so "stop" isn't a dead end.
         _last_reason = ""
-        _rh = session.get("reason_hist", []) if isinstance(session, dict) else []
+        _rh = []    # (was `session.get(...)`: no session here - every turn
+                    # raised NameError once the no-progress streak got long)
         if _rh:
             _last_reason = _rh[-1]
         if _streak >= 6:
@@ -1279,7 +1517,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "DIFFERENT now: walk AWAY to a new area (goto a distant known place "
             "or explore), or talk to a NEW person. Whatever you keep trying here "
             "is NOT working - abandon it.")
-    if (p.get("tz", 0) or 0) >= 1:
+    if (p.get("tz", 0) or 0) >= _STOREY:   # tz 1-4 is straw, a step, a rug
         view["ELEVATION_NOTE"] = (
             f"You are UP on an elevated surface (a wall walkway / upper floor, "
             f"elevation {p.get('tz')}). Most people and items are at GROUND level "
@@ -1328,13 +1566,26 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Names of NPCs already met (helps avoid re-greeting). Cap it under
         # context pressure - a long playthrough meets many NPCs and this list
         # can bloat the prompt.
-        _met = sorted(kb.npcs.keys())
+        # Only people actually SPOKEN to. This used to be every name ever
+        # seen, so Iolo (never talked to) was "already talked to".
+        _met = sorted(n for n, r in kb.npcs.items()
+                      if (r or {}).get("times_talked", 0) > 0)
         view["already_talked_to"] = _met if lvl < 2 else _met[:12]
         # Durable memory that is always kept regardless of context pressure:
         # a rolling episodic summary of older events (clues/story compressed),
         # and the operator's hint history so earlier steering isn't forgotten.
         if kb.episodic_summary:
             view["story_so_far"] = kb.episodic_summary
+            _pst = getattr(kb, "plot_summary_turn", None)
+            _age = (kb.turn_counter - _pst) if isinstance(_pst, int) else None
+            if _age is None or _age >= 25:
+                view["story_so_far_is_old"] = (
+                    ("You wrote story_so_far " + (f"{_age} turns ago" if _age is not None
+                                                 else "in an earlier session"))
+                    + ". Anything in it about WHERE you are right now, or being "
+                    "stuck somewhere, may no longer be true: your position, "
+                    "room_description and buildings_nearby are the truth. If it is "
+                    "out of date, send a corrected \"plot_summary\".")
         # People/places NPCs told you to go to that you haven't yet.
         _leads = kb.open_leads(5)
         if _leads:
@@ -1386,8 +1637,11 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             if _rec.get("known"):
                 if _rec.get("topics_asked"):
                     view["already_asked_this_npc"] = _rec["topics_asked"]
-                if _rec.get("topics_unasked"):
-                    view["not_yet_asked_this_npc"] = _rec["topics_unasked"]
+                _asked_l = {str(t).lower() for t in (_rec.get("topics_asked") or [])}
+                _un = [t for t in (_rec.get("topics_unasked") or [])
+                       if str(t).lower() not in _asked_l]
+                if _un:
+                    view["not_yet_asked_this_npc"] = _un
         # NPC notes: focus on those currently nearby. Fewer notes each under
         # context pressure to keep the prompt within budget.
         nearby_names = [n.get("name") for n in nearby[:near_n] if n.get("name")]
@@ -1485,6 +1739,45 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # the pack is edible (apple, mutton, bread, cheese...) and choosing to
         # 'use' it is the agent's own reasoning - a general mechanic (carried
         # consumables must be actively used), not a scripted rescue.
+        # Arriving somewhere with people and houses you have not looked at is
+        # an event a player notices ("a village!"); the agent's road-following
+        # walked it straight through Paws. Say so, generically.
+        if kb is not None and not in_convo:
+            _animals = ("fox", "cow", "sheep", "snake", "fish", "dog", "cat", "horse",
+                        "chicken", "bird", "rat", "deer", "rabbit", "bee", "insect",
+                        "gull", "parrot", "wolf", "bear", "spider", "slime", "bat")
+            _px, _py = p.get("tx", 0), p.get("ty", 0)
+            _unmet = sorted({n.get("name") for n in state.get("nearby") or []
+                             if n.get("name") and not n.get("hostile")
+                             and not n.get("in_party")
+                             and not any(a in n["name"].lower() for a in _animals)
+                             and (kb.npcs.get(n["name"]) or {}).get("times_talked", 0) == 0})
+            _unent = [r for r in getattr(kb, "buildings", {}).values()
+                      if not r.get("visited") and not kb.is_not_a_building(r)
+                      and max(abs((r["x0"] + r["x1"]) // 2 - _px),
+                              abs((r["y0"] + r["y1"]) // 2 - _py)) <= 70]
+            if _unmet and len(_unent) >= 2:
+                view["UNEXPLORED_SETTLEMENT"] = (
+                    f"There are people here you have not spoken to ({', '.join(_unmet[:5])}) "
+                    f"and {len(_unent)} buildings you have not entered. Every town and "
+                    "village holds its own clues, quests, supplies and help - look "
+                    "around and talk to people before travelling on.")
+        _foes = [n for n in state.get("nearby") or []
+                 if n.get("hostile") and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14]
+        if _foes and not in_convo:
+            _fn = sorted({f.get("name") or "creature" for f in _foes})
+            view["DANGER"] = (
+                "HOSTILE nearby: " + ", ".join(_fn) + ". It will attack you (some "
+                "strike or spit from a distance and can poison). Decide NOW: "
+                '"attack" it (your companions join in), or get well away - do not '
+                "just carry on with what you were doing."
+                + ("" if state.get("in_combat") else " You are not in combat mode."))
+        _conds = (state.get("player") or {}).get("conditions") or []
+        if "poisoned" in _conds:
+            view["POISON_WARNING"] = (
+                "You are POISONED (you glow green): you keep losing health until "
+                "it is cured or wears off. A healer cures poison; so do some "
+                "potions and spells. Do not stay in whatever poisoned you.")
         try:
             _fd = (state.get("player") or {}).get("food")
             if isinstance(_fd, int) and _fd <= 10:
@@ -1728,7 +2021,7 @@ def parse_reply(text: str) -> tuple[str, dict]:
             # describes the scene). NOT "search" - search was removed; opening
             # is now the deliberate "open" action.
             "look_around": "look", "lookaround": "look", "look_at": "look",
-            "observe": "look", "examine": "look", "survey": "look", "scan": "look",
+            "observe": "look", "survey": "look", "scan": "look",
             # movement synonyms
             "walk": "move", "go": "move", "step": "move", "travel": "goto",
             "navigate": "goto", "goto_tile": "goto", "move_to": "goto",
@@ -1792,6 +2085,11 @@ def _compass(dx: int, dy: int) -> str:
     for spatial intuition. Coordinates are the source of truth; this is a hint."""
     ns = "N" if dy < 0 else ("S" if dy > 0 else "")
     ew = "E" if dx > 0 else ("W" if dx < 0 else "")
+    # Mostly along one axis -> the plain cardinal (1 east + 6 south is "S").
+    if abs(dy) >= 3 * abs(dx):
+        ew = ""
+    elif abs(dx) >= 3 * abs(dy):
+        ns = ""
     d = (ns + ew) or "here"
     return f"{d} {abs(dx) + abs(dy)}" if d != "here" else "here"
 
@@ -1937,7 +2235,66 @@ _COMPASS = {"n": (0, -1), "s": (0, 1), "e": (1, 0), "w": (-1, 0),
             "ne": (1, -1), "nw": (-1, -1), "se": (1, 1), "sw": (-1, 1)}
 
 
-def _explore_target(state: dict, kb, direction: str = ""):
+def _road_ahead(state: dict, heading):
+    """The next point along the road near you, going roughly `heading` (dx,dy):
+    as far along it as you can see. A country road here is a pair of wheel
+    ruts with dirt between, a few tiles wide, and it bends - so "the road" is
+    the big connected band of road tiles (gaps of a tile or two bridged), and
+    "ahead" is the far end of it that is not behind you. None if there is no
+    real road within ~25 tiles or it does not go on that way."""
+    rows = (state.get("road_grid") or "").split("\n")
+    if not rows or not rows[0]:
+        return None
+    ry, rx = len(rows) // 2, len(rows[0]) // 2
+    road = {(x - rx, y - ry) for y, row in enumerate(rows)
+            for x, ch in enumerate(row) if ch in "=-"}
+    if not road:
+        return None
+    # connected bands, bridging 2-tile gaps (the strip between the ruts)
+    left, comps = set(road), []
+    while left:
+        st = left.pop()
+        comp, stack = {st}, [st]
+        while stack:
+            x, y = stack.pop()
+            for i in range(-2, 3):
+                for j in range(-2, 3):
+                    t = (x + i, y + j)
+                    if t in left:
+                        left.discard(t)
+                        comp.add(t)
+                        stack.append(t)
+        if len(comp) >= 12:           # a road, not a bare patch
+            comps.append(comp)
+    if not comps:
+        return None
+    dist = lambda t: max(abs(t[0]), abs(t[1]))
+    comp = min(comps, key=lambda c: min(dist(t) for t in c))
+    near = min(comp, key=dist)
+    if dist(near) > 25:
+        return None
+    reach = _reachable_offsets(state)
+    hn = (heading[0] ** 2 + heading[1] ** 2) ** 0.5 or 1.0
+    best, best_score = None, 0.0
+    for t in comp:
+        if reach is not None and t not in reach:
+            continue
+        d = (t[0] ** 2 + t[1] ** 2) ** 0.5
+        if d < 5:
+            continue
+        along = (t[0] * heading[0] + t[1] * heading[1]) / hn
+        if along < -0.2 * d:          # behind you
+            continue
+        score = d + 0.5 * along       # far, and preferably the way you face
+        if score > best_score:
+            best, best_score = t, score
+    if best is None:
+        # not on it yet (or it only runs behind): step onto the road first
+        return near if dist(near) > 2 else None
+    return best
+
+
+def _explore_target(state: dict, kb, direction: str = "", heading=None):
     """Where to explore next: the nearest BUILDING not entered yet (that's how
     a person searches a town for someone), else the centre of the nearest map
     cell not yet explored. Optionally only in a compass direction."""
@@ -1949,14 +2306,42 @@ def _explore_target(state: dict, kb, direction: str = ""):
     for r in getattr(kb, "buildings", {}).values():
         if r.get("visited") or r.get("explore_failed"):
             continue
+        # Tried twice already and still not inside: stop sending the agent
+        # there (it stood beside a 5x6 "building" - a tree canopy - while
+        # explore picked it turn after turn). Too small to be a house: skip.
+        if r.get("explore_tries", 0) >= 2 or kb.is_not_a_building(r):
+            continue
+        if min(r.get("x1", 0) - r.get("x0", 0), r.get("y1", 0) - r.get("y0", 0)) < 5:
+            continue
         tx, ty = kb.building_target(r, p["tx"], p["ty"])
         dx, dy = tx - p["tx"], ty - p["ty"]
-        if _want and dx * _want[0] + dy * _want[1] <= 0:
-            continue
+        if _want:
+            # Really in that direction (within ~50 degrees), not merely "not
+            # behind you": explore nw went 13 west / 4 SOUTH to the nearest
+            # door, every time.
+            _n = ((dx * dx + dy * dy) ** 0.5) * ((_want[0] ** 2 + _want[1] ** 2) ** 0.5)
+            # ...and near. "explore s" from the NW corner picked a building
+            # 60 east / 56 south (back in the town centre) because it was the
+            # only un-entered one "southward"; with a direction given, ground
+            # that way (below) beats a far, off-axis building.
+            if (_n == 0 or (dx * _want[0] + dy * _want[1]) / _n < 0.8
+                    or max(abs(dx), abs(dy)) > 45):
+                continue
         _cands.append((max(abs(dx), abs(dy)), tx, ty, r["id"]))
     if _cands:
         _cands.sort()
+        _r = kb.buildings.get(_cands[0][3]) if hasattr(kb, "buildings") else None
+        if isinstance(_r, dict):
+            _r["explore_tries"] = _r.get("explore_tries", 0) + 1
         return (_cands[0][1], _cands[0][2])
+    if _want and not state.get("indoors"):
+        # Out on a road: "explore north" means follow the road north, as a
+        # traveller would - not a bee-line across country (which walked the
+        # agent off the Britain road into a poison swamp).
+        _rt = _road_ahead(state, heading or _want)
+        if _rt:
+            state["_explore_road"] = True
+            return (p["tx"] + _rt[0], p["ty"] + _rt[1])
     cell = kb.MAP_CELL
     cx, cy = p["tx"] // cell, p["ty"] // cell
     seen = set(kb.visited_cells.get("world", []))
@@ -2370,6 +2755,42 @@ def _explore_far(state: dict, session: dict, wedged: bool) -> dict:
 
 def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -> None:
     state = exult.observe()
+    try:
+        _apply_perception(state, kb, session)
+    except Exception as _pe:
+        print(f"[{step:03d}] perception pass failed: {_pe!r}")
+    # Speech pages heard since the model last chose something, joined, so it
+    # reads the whole speech at once (see the auto-paging at the model call).
+    if state.get("conversation_in_progress"):
+        _pages = session.setdefault("speech_pages", [])
+        _t = (state.get("npc_text") or "").strip()
+        if _t and _t not in _pages:
+            _pages.append(_t)
+        if len(_pages) > 1:
+            state["_speech_so_far"] = " ".join(_pages)
+    else:
+        # The talk is over. Anything said on the way out that the model has not
+        # read yet (the Mayor's "the password is Blackbird" came after its last
+        # answer, and it never saw it) is shown once.
+        _unread = [t for t in session.get("speech_pages") or []
+                   if t not in (session.get("speech_shown") or [])]
+        if _unread:
+            state["_parting_words"] = " ".join(_unread)
+        session["speech_pages"] = []
+        session["speech_shown"] = []
+    if state.get("map_open"):
+        _mp = state.get("map_image")
+        if getattr(args, "vision", False) and _mp and os.path.isfile(_mp) \
+                and not session.get("map_seen"):
+            try:
+                with open(_mp, "rb") as _f:
+                    session["map_image"] = base64.b64encode(_f.read()).decode("ascii")
+            except Exception:
+                pass
+        session["map_seen"] = True
+        state["_map_pictured"] = bool(getattr(args, "vision", False))
+    else:
+        session["map_seen"] = False
     # Per-turn frame capture for streaming. The bridge accepts ONE client at a
     # time, so a separate stream process cannot pull screenshots while the
     # driver is connected. Instead the driver (which holds the connection) asks
@@ -2584,22 +3005,42 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # and record the building as a navigable landmark so the agent can "goto
     # stables" instead of wandering. Keyed on distinctive item sets.
     _FUNCTION_MARKERS = {
-        "stables": ("horse", "water trough", "horseshoe", "hay", "trough",
-                    "stall", "saddle"),
+        "stables": ("water trough", "horseshoe", "hay", "haystack", "trough",
+                    "stall", "saddle", "pitchfork", "manger"),
         "smithy": ("anvil", "forge", "bellows", "tongs"),
         "kitchen": ("oven", "hearth", "cauldron", "cooking"),
     }
+    # What a stable has that a smithy doesn't. A horseshoe (plus tongs) is a
+    # smithy; "horse" used to substring-match "horseshoe" and count as a live
+    # horse, which put the "stables" landmark inside the blacksmith's hut.
+    _STABLE_CORE = {"water trough", "hay", "haystack", "trough", "stall",
+                    "saddle", "manger"}
+
+    def _marker_of(_name, _markers):
+        _low = (_name or "").lower()
+        _words = set(re.findall(r"[a-z]+", _low))
+        for _m in _markers:      # whole words only ("horseshoe" is not "horse")
+            if (_m in _low) if " " in _m else (_m in _words):
+                return _m
+        return None
+
     _people = state.get("nearby") or []
     for _bld, _markers in _FUNCTION_MARKERS.items():
         _hits = [_o for _o in (state.get("objects") or [])
-                 if any(m in (_o.get("name") or "").lower() for m in _markers)]
-        # A single stray horseshoe isn't a stable; require 2+ distinct markers
-        # (or a horse, which is decisive for a stable).
-        _distinct = {next(m for m in _markers if m in (_o.get("name") or "").lower())
-                     for _o in _hits}
-        _decisive = _bld == "stables" and any(
-            "horse" in (n.get("name") or "").lower() for n in _people + _hits)
-        if len(_distinct) >= 2 or _decisive:
+                 if _marker_of(_o.get("name"), _markers)]
+        _distinct = {_marker_of(_o.get("name"), _markers) for _o in _hits}
+        if _bld == "stables":
+            # A horse standing close by is itself a marker - but it needs the
+            # building's own furniture too (a horse can be led anywhere).
+            if any("horse" in re.findall(r"[a-z]+", (n.get("name") or "").lower())
+                   and abs(n.get("dx", 99)) + abs(n.get("dy", 99)) <= 10
+                   for n in _people):
+                _distinct.add("horse")
+            _ok_bld = (bool(_hits) and len(_distinct) >= 2
+                       and bool(_distinct & (_STABLE_CORE | {"horse"})))
+        else:
+            _ok_bld = len(_distinct) >= 2
+        if _ok_bld:
             # Center the landmark on the marker cluster (average offset).
             _dx = sum(_o.get("dx", 0) for _o in _hits) // max(1, len(_hits))
             _dy = sum(_o.get("dy", 0) for _o in _hits) // max(1, len(_hits))
@@ -2905,7 +3346,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             alert_parts.append(
                 "Update your running plot summary now: include a \"plot_summary\" "
                 "field (<=1000 chars) capturing the overall story so far - who/what "
-                "matters, key clues, and your current objective.")
+                "matters, key clues, and your current objective. Leave out where "
+                "you are standing right now and whether you are stuck (that goes "
+                "stale).")
         # Contradiction check (any turn, cheap): if the plot summary still frames
         # a body/search as a goal but we've already searched bodies empty, flag
         # it so the LLM rewrites its OWN narrative (we never edit its prose).
@@ -3008,9 +3451,20 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # model plainly. This catches "standing in one spot re-trying variations"
         # that the goal-head streak misses.
         _ph = session.setdefault("stuck_pos_x", [])
-        _ph.append((state.get("player") or {}).get("tx"))
         _ph2 = session.setdefault("stuck_pos_y", [])
-        _ph2.append((state.get("player") or {}).get("ty"))
+        _gain_key = (len(kb.npcs), len(kb.quests), len(getattr(kb, "leads", []) or []),
+                     len((state.get("player") or {}).get("carrying") or []),
+                     sum((r or {}).get("times_talked", 0) for r in kb.npcs.values()))
+        if _gain_key != session.get("gain_key"):
+            # Something was gained here (an item, a lead, a talk): working one
+            # spot is not being stuck. Start the still-standing window over.
+            session["gain_key"] = _gain_key
+            del _ph[:]
+            del _ph2[:]
+        if not state.get("conversation_in_progress"):
+            # Talking IS standing still; it used to trip "NOT MOVED ~10 turns".
+            _ph.append((state.get("player") or {}).get("tx"))
+            _ph2.append((state.get("player") or {}).get("ty"))
         del _ph[:-10]
         del _ph2[:-10]
         _recent_tiles = set(zip(_ph, _ph2))
@@ -3030,7 +3484,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # turns pass with NO progress, surface it so the agent gives up on what
         # isn't working (it tends to loop without a sense of futility).
         _prog_key = (sum(1 for q in kb.quests.values() if q.get("status") == "done"),
-                     len(kb.npcs))
+                     session.get("gain_key"))
+        if state.get("conversation_in_progress"):
+            # A conversation is progress in the making, not a stall: hold the
+            # clock (it read 35 "turns without progress" after the Mayor's
+            # whole briefing).
+            session["last_progress_turn"] = session.get("last_progress_turn", step) + 1
         if _prog_key != session.get("last_progress_key"):
             session["last_progress_key"] = _prog_key
             session["last_progress_turn"] = step
@@ -3096,7 +3555,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             except Exception:
                 pass
         _imgs = None
-        if session.pop("want_screenshot", False):
+        _mapimg = session.pop("map_image", None)
+        if _mapimg:
+            _imgs = [_mapimg]
+            _user += ("\n\nMAP (attached image): the map you are holding open, "
+                      "as it looks in your hands. North is up. Read the place "
+                      "names, coastlines and any grid lines or numbers off it "
+                      "yourself.")
+        elif session.pop("want_screenshot", False):
             _imgs = _capture_screen(exult)
             if _imgs:
                 _why = session.pop("auto_shot_why", None)
@@ -3108,7 +3574,20 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                           "red cape), usually near the middle.")
             else:
                 _user += "\n\nSCREENSHOT: the capture failed this time."
-        res = ollama.chat_ex(get_effective_system_prompt(), _user, images=_imgs)
+        if (state.get("conversation_in_progress") and not state.get("conversation_active")
+                and not state.get("number_prompt")
+                and not session.get("leaving") and session.get("auto_pages", 0) < 15):
+            # The NPC is mid-speech and the only thing to do is turn the page.
+            # That was a full model call per page (six for one speech); do it
+            # here and give the model the whole speech when its choices appear.
+            session["auto_pages"] = session.get("auto_pages", 0) + 1
+            res = {"content": '{"action":{"type":"continue"},"reason":"(listening)"}',
+                   "thinking": "", "prompt_tokens": 0, "response_tokens": 0,
+                   "total_tokens": 0}
+        else:
+            session["auto_pages"] = 0
+            session["speech_pages"] = []
+            res = ollama.chat_ex(get_effective_system_prompt(), _user, images=_imgs)
         reply = res["content"]
         reason, action = parse_reply(reply)
         # --no-guards experiment: snapshot the model's OWN parsed action so we
@@ -3318,14 +3797,22 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # decide). Normalise the reason to a short key.
         _rkey = re.sub(r"[^a-z ]", "", (reason or "").lower()).strip()[:40]
         _rkey = re.sub(r"\s+", " ", _rkey)
-        if _rkey and not _rkey.startswith("guard"):
+        if (_rkey and not _rkey.startswith("guard")
+                and not (isinstance(action, dict) and action.get("type") == "continue")):
             _hist = session.setdefault("reason_hist", [])
             _hist.append(_rkey)
             del _hist[:-6]
             # Count near-identical recent goals (share the first 3 words).
             _head = " ".join(_rkey.split()[:3])
             _reps = sum(1 for r in _hist if " ".join(r.split()[:3]) == _head)
-            if _reps >= 3:
+            # ...but saying the same thing while covering ground is travelling,
+            # not being stuck (it fired on every leg of the road to Britain).
+            _pp = state.get("player") or {}
+            _ph = session.setdefault("reason_pos", [])
+            _ph.append((_pp.get("tx", 0), _pp.get("ty", 0)))
+            del _ph[:-4]
+            _moved = max(abs(_ph[-1][0] - _ph[0][0]), abs(_ph[-1][1] - _ph[0][1]))
+            if _reps >= 3 and _moved < 12:
                 session["review_nudge"] = (
                     f"You have repeated the goal '{reason[:40]}' several turns. If "
                     "it's not working, you may have already done it or be missing "
@@ -3529,7 +4016,50 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     if isinstance(action, dict) and action.get("type") == "explore":
         _dir = str(action.get("dir") or action.get("direction") or "")
         _t = _explore_target(state, kb, _dir)
-        if _t:
+        if _t and state.get("_explore_road"):
+            # Following a road: keep walking it, a screenful at a time, until
+            # something worth a decision turns up (someone new, a building,
+            # trouble, a hurt, or the road giving out) - one turn, not twenty.
+            _hops = 0
+            _who = {n.get("name") for n in state.get("nearby") or []}
+            _hp0 = (state.get("player") or {}).get("hp")
+            _nb0 = len(getattr(kb, "buildings", {}))
+            _px0 = (state.get("player") or {}).get("tx", 0)
+            _py0 = (state.get("player") or {}).get("ty", 0)
+            while _hops < 10:
+                try:
+                    session["goto_target"] = (
+                        _t[0], _t[1], "", (state.get("player") or {}).get("tz", 0) or 0)
+                    exult.act({"type": "goto", "tx": _t[0], "ty": _t[1]})
+                    _wait_for_arrival(exult, window, kb, args, step, session)
+                    _st2 = exult.observe()
+                    _apply_perception(_st2, kb, session)
+                except Exception as _fe:
+                    print(f"[{step:03d}] road-follow stopped: {_fe!r}")
+                    break
+                _hops += 1
+                _p2 = _st2.get("player") or {}
+                if (_st2.get("in_combat") or _st2.get("conversation_in_progress")
+                        or (_p2.get("hp") or 0) < (_hp0 or 0)
+                        or {n.get("name") for n in _st2.get("nearby") or []} - _who
+                        or len(getattr(kb, "buildings", {})) > _nb0):
+                    break
+                _st2.pop("_explore_road", None)
+                _hd = (_p2.get("tx", 0) - _px0, _p2.get("ty", 0) - _py0)
+                _px0, _py0 = _p2.get("tx", 0), _p2.get("ty", 0)
+                if max(abs(_hd[0]), abs(_hd[1])) < 3:
+                    break              # not getting anywhere
+                _n2 = _explore_target(_st2, kb, _dir, heading=_hd)
+                if not _n2 or not _st2.get("_explore_road"):
+                    break
+                _t = _n2
+            print(f"[{step:03d}] explore {_dir}: followed the road {_hops} stretch(es)")
+            action = {"type": "wait", "_counted": True}
+            reason = f"{reason} [explore {_dir} -> followed the road]"
+            session["last_bump"] = (session.get("last_bump") or "") + (
+                f" You followed the road {_dir} and stopped here"
+                " - look at what is around you now.")
+        elif _t:
             action = {"type": "goto", "tx": _t[0], "ty": _t[1]}
             reason = (f"{reason} [explore{' ' + _dir if _dir else ''} -> "
                       f"unexplored ground at ({_t[0]},{_t[1]})]")
@@ -3719,7 +4249,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # Track how long we've been in the current conversation, and which answer
     # choices we've already picked, so we can detect a loop and bail out.
     if in_convo:
-        session["convo_turns"] = session.get("convo_turns", 0) + 1
+        if state.get("conversation_active"):     # a choice, not a page of speech
+            session["convo_turns"] = session.get("convo_turns", 0) + 1
     else:
         session["convo_turns"] = 0
         session["picked_answers"] = set()
@@ -3748,7 +4279,19 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 and isinstance(action.get("value"), int):
             val = max(lo, min(hi, action["value"]))
         else:
-            val = hi  # default: take the full/maximum amount
+            # Ask before guessing: this silently answered the Mayor's map
+            # question with "210" three times and lost the password.
+            session["number_ignored"] = session.get("number_ignored", 0) + 1
+            if session["number_ignored"] <= 2:
+                session["last_bump"] = (
+                    "A NUMBER is being asked for (see number_question). Your "
+                    f"'{action.get('type') if isinstance(action, dict) else action}' "
+                    'did nothing. Reply {"type":"set_number","value":N}.')
+                print(f"[{step:03d}] number_prompt: model sent {action}; asking again")
+                time.sleep(args.delay)
+                return
+            val = hi  # still ignored: take the full/maximum amount
+        session["number_ignored"] = 0
         exult.act({"type": "set_number", "value": val})
         if window.available:
             window.set_action(f'{{"type":"set_number","value":{val}}}')
@@ -3759,6 +4302,32 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # 0b) A container/body gump is open (blocks movement). Let the model take
     #     or close it, but if it dithers (or does anything else), auto-loot the
     #     remaining contents then close so it never gets stuck at an open bag.
+    if (state.get("map_open") and isinstance(action, dict)
+            and action.get("type") not in ("close", "wait", "screenshot")):
+        # The map is up until put away, and nothing else can be done with it
+        # in your hands: fold it, then do what was asked.
+        try:
+            exult.act({"type": "close"})
+            time.sleep(0.4)
+        except Exception:
+            pass
+        print(f"[{step:03d}] map was open: put it away before '{action.get('type')}'")
+    if (state.get("gump_open") and not state.get("conversation_in_progress")
+            and isinstance(action, dict) and action.get("type") != "close"):
+        # A container window is open and blocks movement. This used to REPLACE
+        # the model's action with an unlogged take/close and end the turn, so
+        # whatever it did after opening anything vanished without a trace.
+        # Close the window and let its own action run normally (take/loot
+        # reach into a nearby container by name; no window needed).
+        try:
+            exult.act({"type": "close"})
+        except Exception:
+            pass
+        print(f"[{step:03d}] container window was open: closed it before "
+              f"'{action.get('type')}'")
+        session["gump_wait"] = 0
+        session["gump_taken"] = set()
+        state["gump_open"] = False
     if state.get("gump_open") and not state.get("conversation_in_progress"):
         act_type = action.get("type") if isinstance(action, dict) else None
         if act_type in ("take", "close", "equip"):
@@ -3792,6 +4361,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # body' + stuck-in-place bug).
         _atype = action.get("type") if isinstance(action, dict) else "?"
         result = exult.act(action)
+        print(f"[{step:03d}] container window open: {action} -> {result}")
         kb.record_tool(_atype, result.get("ok") if isinstance(result, dict) else None)
         session["last_action_type"] = _atype
         _gc = _guard_category(reason)
@@ -3813,7 +4383,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #   up, pick the bye/exit answer; if a text page is up, space past it; when
     #   in_progress goes false, clear the latch.
     if session.get("leaving"):
-        if not state.get("conversation_in_progress"):
+        if not state.get("conversation_in_progress") or state.get("number_prompt"):
             session["leaving"] = False
         else:
             if state.get("conversation_active") and answers:
@@ -3829,6 +4399,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 reason = "(guard) leaving: forcing escape"
                 session["leaving_n"] = 0
             # Skip the rest of the conversation guards this turn.
+            print(f"[{step:03d}] conversation guard (leaving): {action}")
             _atype = action.get("type") if isinstance(action, dict) else "?"
             if _atype == "talk":
                 tname = action.get("name", "")
@@ -3846,66 +4417,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 window.set_thinking(reason)
             return
 
-    # 0) Auto-end a conversation that has gone on too long or is repeating the
-    #    same answer choices (the model won't pick 'bye' on its own).
-    if state.get("conversation_active") and answers:
-        picked = session.setdefault("picked_answers", set())
-        chosen_idx = action.get("index") if isinstance(action, dict) and action.get("type") == "answer" else None
-        # SAME-ANSWER-REPEAT breaker: if the model keeps picking the SAME index
-        # and the conversation isn't progressing (menu keeps re-appearing), it's
-        # stuck (e.g. re-'accept'ing an offer that loops). After a few repeats,
-        # pick a DIFFERENT available answer - prefer an unasked non-generic
-        # topic, else the bye/leave option to exit cleanly.
-        if chosen_idx is not None:
-            if chosen_idx == session.get("last_answer_idx"):
-                session["same_answer_n"] = session.get("same_answer_n", 0) + 1
-            else:
-                session["same_answer_n"] = 0
-            session["last_answer_idx"] = chosen_idx
-            if session.get("same_answer_n", 0) >= 2 and answers:
-                _gen = {"name", "job", "bye", "yes", "no", "leave", "farewell",
-                        "goodbye", "nothing", "hello"}
-                _cn = session.get("current_npc", "?")
-                _ask = set((kb.recall_npc(_cn) or {}).get("topics_asked", []))
-                _alt = [(i, a) for i, a in enumerate(answers)
-                        if i != chosen_idx and a.lower() not in _gen and a not in _ask]
-                if _alt:
-                    action = {"type": "answer", "index": _alt[0][0]}
-                    reason = f"(guard) same answer looping; trying '{_alt[0][1]}' instead"
-                    session["same_answer_n"] = 0
-                    chosen_idx = _alt[0][0]
-                    print(f"[{step:03d}] answer-loop: switch to idx {_alt[0][0]} '{_alt[0][1]}'")
-                else:
-                    _bye = next((i for i, a in enumerate(answers)
-                                 if a.lower() in ("bye", "leave", "farewell", "goodbye", "nothing")), None)
-                    if _bye is not None:
-                        action = {"type": "answer", "index": _bye}
-                        reason = "(guard) same answer looping; exiting conversation"
-                        session["same_answer_n"] = 0
-                        chosen_idx = _bye
-                        print(f"[{step:03d}] answer-loop: no new topics; leaving via idx {_bye}")
-        too_long = session.get("convo_turns", 0) >= MAX_CONVO_TURNS
-        # Are there still useful (non-generic, unasked) topics on the CURRENT
-        # menu? If so, don't force-end - let the agent exhaust the tree first.
-        _generic0 = {"name", "job", "bye", "yes", "no", "leave", "farewell",
-                     "goodbye", "nothing", "hello"}
-        _cnpc0 = session.get("current_npc", "?")
-        _asked0 = set((kb.recall_npc(_cnpc0) or {}).get("topics_asked", []))
-        _useful_left = [a for a in answers
-                        if a.lower() not in _generic0 and a not in _asked0]
-        # Only treat "repeating" as done if there's nothing useful left to ask.
-        repeating = (chosen_idx is not None and chosen_idx in picked
-                     and len(picked) >= max(1, len(answers) - 1)
-                     and not _useful_left)
-        if too_long or repeating:
-            # Engage the leaving latch so we drive to a clean close, not just
-            # a single bye that may re-open choices.
-            session["leaving"] = True
-            session["leaving_n"] = 0
-            action = _bye_action()
-            reason = f"(guard) ending conversation ({'too long' if too_long else 'looping'})"
-        elif chosen_idx is not None:
-            picked.add(chosen_idx)
+    # (There used to be a "loop guard" here that ended conversations it judged
+    # too long or repetitive and swapped the model's answer for another. It
+    # ended Spark's interview, answered his "May I join?" with No, and took
+    # over the Mayor's password quiz. Removed: what to say, and when to stop
+    # talking, is the player's call.)
 
     # 0b) Don't LEAVE a conversation while meaningful topics are unasked - a
     #     thorough player exhausts the dialogue tree. If the model picks a
@@ -3947,7 +4463,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         else:
             session["stuck_convo_n"] = 0
             session["stuck_convo_text"] = cur_text
-        if session.get("stuck_convo_n", 0) >= 4:
+        if session.get("stuck_convo_n", 0) >= 10:
             action = {"type": "dismiss"}
             reason = "(guard) conversation hung with no choices; escaping"
             session["stuck_convo_n"] = 0
@@ -4951,11 +5467,16 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     else:
         # If answering a dialogue choice, record which TOPIC branch we took for
         # the current NPC (builds the per-NPC dialogue tree of asked topics).
-        if (isinstance(action, dict) and action.get("type") == "answer"
-                and isinstance(action.get("index"), int)):
+        if isinstance(action, dict) and action.get("type") == "answer":
             _ans = state.get("answers") or []
-            _i = action["index"]
-            if 0 <= _i < len(_ans):
+            _i = action.get("index")
+            if not isinstance(_i, int) and action.get("text"):
+                # Answered by TEXT (allowed by the tool): it was never
+                # recorded, so every topic stayed "not yet asked" forever.
+                _tx = str(action["text"]).strip().lower()
+                _i = next((k for k, a in enumerate(_ans)
+                           if str(a).strip().lower() == _tx), None)
+            if isinstance(_i, int) and 0 <= _i < len(_ans):
                 kb.record_npc_choice_taken(session.get("current_npc", "?"), _ans[_i])
                 # Remember the subject we just asked about, so the NPC's reply
                 # next turn gets filed under this topic in the shared topic KB.
@@ -5150,7 +5671,17 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     _hand_examine(session, kb, _ex, step)
                     session["last_bump"] += (" You can still see it from here - a "
                                              "close look is under \"examined\".")
-        if (_at == "talk" and "not near enough" in result["error"]
+        _lp = kb.npc_last_pos(action.get("name", "")) if _at == "talk" else None
+        _pq = state.get("player") or {}
+        _far = (_lp and max(abs(_lp[0] - _pq.get("tx", 0)),
+                            abs(_lp[1] - _pq.get("ty", 0))) > 20)
+        if _at == "talk" and "not near enough" in result["error"] and _far:
+            # Just out of talking range, not gone: say where they were.
+            session["last_bump"] += (
+                f" {action.get('name')} was last seen at ({_lp[0]},{_lp[1]}), "
+                f"{_compass(_lp[0] - _pq.get('tx', 0), _lp[1] - _pq.get('ty', 0))} "
+                "tiles from you - goto them first, then talk.")
+        elif (_at == "talk" and "not near enough" in result["error"]
                 and kb.forget_npc_pos(action.get("name", ""))):
             # Their remembered spot is stale; without this the model walked
             # back to the Mayor's old spot 25+ times.
@@ -5220,11 +5751,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if atype == "open":
             if _ok:
                 _kind = result.get("kind") if isinstance(result, dict) else None
-                if _kind == "door":
+                if _kind == "door" and result.get("already_open"):
+                    outcome = (" -> that door was ALREADY open (nothing changed) - "
+                               "walk through it")
+                elif _kind == "door":
                     outcome = " -> opened the door"
                 else:
                     _contents = result.get("contents") if isinstance(result, dict) else None
                     _cn = result.get("count") if isinstance(result, dict) else None
+                    _mark_opened_containers(state, kb)
                     if _cn:
                         outcome = f" -> opened; inside: {', '.join(_contents)}"
                     else:
@@ -5555,11 +6090,15 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     keeps flowing. Bounded so a stuck/looping walk can't hang the loop; the
     normal per-turn guards then handle a genuine block on the next real turn."""
     import time as _t
-    _MAX_POLLS = 40            # hard cap (~ a long cross-town walk)
+    _MAX_POLLS = 120           # hard cap (~30 s: a long cross-town walk)
     _POLL_DELAY = 0.25         # seconds between polls (engine keeps moving)
-    _STILL_LIMIT = 3           # consecutive same-tile polls = arrived/stopped
+    _STILL_LIMIT = 8           # same-tile polls = arrived/stopped (opening a
+                               # door on the way pauses the walk for a second)
+    _still_walking = False
     _last_xy = None
     _still = 0
+    st = {}
+    _reissues, _reissue_xy = 0, None
     for _i in range(_MAX_POLLS):
         _t.sleep(_POLL_DELAY)
         try:
@@ -5575,7 +6114,23 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
                 window.set_gstatus(f"walking to destination... at {xy}")
             except Exception:
                 pass
+        _still_walking = moving and _i == _MAX_POLLS - 1
         if not moving:
+            # The engine drops the walk when it stops to open a door on the
+            # way (seen live: every goto through a doorway ended two tiles
+            # past it, reported as "no path"). If we're short of the target
+            # and have moved since the last try, carry on walking.
+            _tg = (session or {}).get("goto_target")
+            if (_tg and _reissues < 4 and xy[0] is not None and xy != _reissue_xy
+                    and max(abs(_tg[0] - xy[0]), abs(_tg[1] - xy[1])) > 3):
+                _reissue_xy = xy
+                _reissues += 1
+                try:
+                    _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1]})
+                except Exception:
+                    break
+                if isinstance(_r, dict) and _r.get("ok") and not _r.get("arrived"):
+                    continue
             break                       # engine says the walk finished
         if xy == _last_xy:
             _still += 1
@@ -5629,6 +6184,14 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
             session["last_bump"] = (
                 f"You are {_d} tiles from {_what} - as close as you can get to "
                 "it. A close look at it is under \"examined\".")
+        elif _still_walking:
+            session["last_bump"] = (
+                f"You are still walking toward {_what} ({_d} tiles to go) - it "
+                "is a long way. Repeat the goto to carry on.")
+        elif (_gname and _d <= 6 and any(
+                (n.get("name") or "").lower() == _gname.lower()
+                for n in ((st.get("nearby") or []) if isinstance(st, dict) else []))):
+            pass    # within talking distance of the person we walked to
         elif _d > (_ARRIVAL_RADIUS if _prec else 2):
             session["last_bump"] = (
                 f"Your goto did NOT reach {_what}: you stopped at "
@@ -5761,6 +6324,9 @@ def main() -> int:
     ap.add_argument("--model", default=os.environ.get("AGENT_MODEL", ""))
     ap.add_argument("--ollama-host",
                     default=os.environ.get("AGENT_OLLAMA_HOST", "http://127.0.0.1:11434"))
+    ap.add_argument("--llm-timeout", type=float, default=120.0,
+                    help="seconds to wait for one model reply (raise it for "
+                         "manual_model.py, where a person answers)")
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--delay", type=float, default=1.5, help="seconds between turns")
     ap.add_argument("--dry-run", action="store_true", help="skip Ollama; scripted moves")
@@ -5865,7 +6431,8 @@ def main() -> int:
                   "--model <name>, or use --dry-run.", file=sys.stderr)
             return 2
         ollama = OllamaClient(model=args.model, host=args.ollama_host,
-                              num_ctx=args.num_ctx, allow_think=args.think)
+                              num_ctx=args.num_ctx, allow_think=args.think,
+                              timeout=args.llm_timeout)
         if not ollama.is_up():
             print(
                 f"[!] Ollama not reachable at {args.ollama_host}. "
