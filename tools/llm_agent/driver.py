@@ -5494,6 +5494,36 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if _gc:
             kb.record_guard(_gc)
         result = exult.act(action)
+    # A walk INTO a building that found no path (its door isn't known and
+    # the middle of the floor happens to be a wall or a table): try other
+    # spots inside it - any one reached means you are in. Seen live: the
+    # agent stood outside the Paws shelter and the slaughterhouse with
+    # "no path" while the way in was round the side.
+    if (isinstance(action, dict) and action.get("type") == "goto"
+            and action.get("tx") is not None and isinstance(result, dict)
+            and not result.get("ok") and "no path" in str(result.get("error", ""))
+            and kb is not None):
+        _in = [r for r in getattr(kb, "buildings", {}).values()
+               if r["x0"] <= action["tx"] <= r["x1"] and r["y0"] <= action["ty"] <= r["y1"]]
+        _bb = min(_in, key=lambda r: (r["x1"] - r["x0"]) * (r["y1"] - r["y0"])) if _in else None
+        _pq = state.get("player") or {}
+        if _bb and not (_bb["x0"] <= _pq.get("tx", -1) <= _bb["x1"]
+                        and _bb["y0"] <= _pq.get("ty", -1) <= _bb["y1"]):
+            _pts = [(_bb["x0"] + (_bb["x1"] - _bb["x0"]) * fx // 6,
+                     _bb["y0"] + (_bb["y1"] - _bb["y0"]) * fy // 6)
+                    for fx in (1, 3, 5, 2, 4) for fy in (1, 3, 5, 2, 4)]
+            _pts.sort(key=lambda t: abs(t[0] - _pq.get("tx", 0)) + abs(t[1] - _pq.get("ty", 0)))
+            for _pt in _pts:
+                try:
+                    _r2 = exult.act({"type": "goto", "tx": _pt[0], "ty": _pt[1]})
+                except Exception:
+                    break
+                if isinstance(_r2, dict) and _r2.get("ok"):
+                    print(f"[{step:03d}] no path to ({action['tx']},{action['ty']}) in "
+                          f"{_bb.get('id')}: walking to ({_pt[0]},{_pt[1]}) inside it instead")
+                    action = dict(action, tx=_pt[0], ty=_pt[1])
+                    result = _r2
+                    break
     _ok = result.get("ok") if isinstance(result, dict) else None
     # Canonical action type for the post-dispatch outcome tracking below. Assign
     # here so it's always bound regardless of which dispatch branch ran (a

@@ -929,6 +929,17 @@ namespace LLM_agent {
 				if (!m) {
 					continue;
 				}
+				// Stragglers: Exult brings a far-off companion up to the leader
+				// (approach from off-screen, else appear beside him) only when
+				// the leader is NOT walking a computed path - and the agent's
+				// Avatar always is. So companions that fell behind at a door
+				// stayed behind for good. Once the Avatar has stopped, give
+				// them the same catch-up.
+				if (!av->is_moving() && !m->is_dead()
+					&& m->get_schedule_type() == Schedule::follow_avatar
+					&& !m->get_flag(Obj_flags::asleep) && m->distance(av) > 20) {
+					m->follow(av);
+				}
 				const Tile_coord mt = m->get_tile();
 				os << (i ? "," : "") << '{' << json_str("name", m->get_name()) << ','
 				   << json_int("dx", mt.tx - at.tx) << ',' << json_int("dy", mt.ty - at.ty)
