@@ -19,10 +19,13 @@ import base64
 import json
 import os
 import sys
+import tempfile
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-DIR = os.environ.get("MANUAL_MODEL_DIR", "/tmp/exult_llm/manual")
+DIR = os.environ.get("MANUAL_MODEL_DIR") or (
+    os.path.join(tempfile.gettempdir(), "exult_llm", "manual") if os.name == "nt"
+    else "/tmp/exult_llm/manual")
 PORT = int(os.environ.get("MANUAL_MODEL_PORT", "11435"))
 PENDING = os.path.join(DIR, "pending.json")
 
@@ -36,9 +39,17 @@ _SHOW = ("room_description", "you_appear_to_be_in", "nearby", "party", "objects"
 
 def _write(path, text):
     tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
-    os.replace(tmp, path)
+    # Windows refuses to replace a file while the other side has it open.
+    for attempt in range(50):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.05)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
         rp = os.path.join(DIR, f"reply_{seq}.txt")
         while not os.path.exists(rp):
             time.sleep(0.2)
-        with open(rp) as f:
+        with open(rp, encoding="utf-8") as f:
             content = f.read()
         self._send({"message": {"role": "assistant", "content": content},
                     "prompt_eval_count": (len(system) + len(um.get("content", ""))) // 4,
@@ -96,7 +107,7 @@ def serve():
 
 def _pending():
     try:
-        with open(PENDING) as f:
+        with open(PENDING, encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return None
@@ -206,6 +217,8 @@ def turn(argv):
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if len(sys.argv) > 1 and sys.argv[1] == "serve":
         serve()
     elif len(sys.argv) > 1 and sys.argv[1] == "turn":

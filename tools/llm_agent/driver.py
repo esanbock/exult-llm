@@ -6206,6 +6206,18 @@ def _guard_category(reason: str) -> str:
     return "other-guard"
 
 
+def _write_overlay_in_place(path: str, text: str, size: int = 2048) -> None:
+    """Windows: replacing the file fails while ffmpeg has it open (stale text),
+    and ffmpeg's drawtext dies if it opens the file mid-replace. Overwrite it in
+    one write instead, padded with spaces so its length never changes."""
+    data = text.encode("utf-8")[:size].decode("utf-8", "ignore").encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_BINARY)
+    try:
+        os.write(fd, data.ljust(size))
+    finally:
+        os.close(fd)
+
+
 def _write_overlay(path: str, step: int, action: dict, reason: str,
                    thinking: str = "") -> None:
     """Write the stream overlay: the agent's REASONING (and raw THINKING if the
@@ -6281,6 +6293,9 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
             if _room:
                 parts.extend(wrap_px("(thinking) " + thk, _PX_BUDGET, _room))
         text = "\n".join(parts) if parts else " "
+        if os.name == "nt":
+            _write_overlay_in_place(path, text)
+            return
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
