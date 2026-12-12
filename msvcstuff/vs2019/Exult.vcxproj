@@ -29,7 +29,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v142</PlatformToolset>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <CharacterSet>MultiByte</CharacterSet>
     <VCToolsVersion>
     </VCToolsVersion>
@@ -37,7 +37,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v142</PlatformToolset>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
     <VCToolsVersion>
@@ -46,13 +46,13 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>true</UseDebugLibraries>
-    <PlatformToolset>v142</PlatformToolset>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v142</PlatformToolset>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
     <VCToolsVersion>
@@ -377,6 +377,8 @@ for /f "tokens=* delims=" %%u in ('git ls-remote --get-url') do echo #define GIT
     <ClCompile Include="..\..\args.cc" />
     <ClCompile Include="..\..\llm\agent.cc" />
     <ClCompile Include="..\..\llm\agentserver.cc" />
+    <ClCompile Include="..\..\llm\audiostream.cc" />
+    <ClCompile Include="..\..\llm\videostream.cc" />
     <ClCompile Include="..\..\audio\Audio.cc" />
     <ClCompile Include="..\..\audio\AudioChannel.cc" />
     <ClCompile Include="..\..\audio\AudioMixer.cc" />
@@ -600,6 +602,8 @@ for /f "tokens=* delims=" %%u in ('git ls-remote --get-url') do echo #define GIT
     <ClInclude Include="..\..\args.h" />
     <ClInclude Include="..\..\llm\agent.h" />
     <ClInclude Include="..\..\llm\agentserver.h" />
+    <ClInclude Include="..\..\llm\audiostream.h" />
+    <ClInclude Include="..\..\llm\videostream.h" />
     <ClInclude Include="..\..\audio\Audio.h" />
     <ClInclude Include="..\..\audio\AudioChannel.h" />
     <ClInclude Include="..\..\audio\AudioMixer.h" />
@@ -782,6 +786,7 @@ for /f "tokens=* delims=" %%u in ('git ls-remote --get-url') do echo #define GIT
     <ClInclude Include="..\..\perf.h" />
     <ClInclude Include="..\..\playscene.h" />
     <ClInclude Include="..\..\rect.h" />
+    <ClInclude Include="..\..\scene_layer.h" />
     <ClInclude Include="..\..\schedule.h" />
     <ClInclude Include="..\..\server\objserial.h" />
     <ClInclude Include="..\..\server\servemsg.h" />

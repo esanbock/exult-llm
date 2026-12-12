@@ -59,6 +59,9 @@
     <Filter Include="files\zip">
       <UniqueIdentifier>{5e171594-3320-4c76-b08a-df41acfffacb}</UniqueIdentifier>
     </Filter>
+    <Filter Include="llm">
+      <UniqueIdentifier>{6611d610-0b23-4e66-aebc-77ba2637f201}</UniqueIdentifier>
+    </Filter>
     <Filter Include="server">
       <UniqueIdentifier>{b4c91118-cb90-4065-85b8-0ea12378c322}</UniqueIdentifier>
     </Filter>
@@ -183,10 +186,16 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="..\..\llm\agent.cc">
-      <Filter>Source Files</Filter>
+      <Filter>llm</Filter>
     </ClCompile>
     <ClCompile Include="..\..\llm\agentserver.cc">
-      <Filter>Source Files</Filter>
+      <Filter>llm</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\llm\audiostream.cc">
+      <Filter>llm</Filter>
+    </ClCompile>
+    <ClCompile Include="..\..\llm\videostream.cc">
+      <Filter>llm</Filter>
     </ClCompile>
     <ClCompile Include="..\..\browser.cc">
       <Filter>Source Files</Filter>
@@ -797,9 +806,18 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\llm\agent.h">
-      <Filter>Header Files</Filter>
+      <Filter>llm</Filter>
     </ClInclude>
     <ClInclude Include="..\..\llm\agentserver.h">
+      <Filter>llm</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\llm\audiostream.h">
+      <Filter>llm</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\llm\videostream.h">
+      <Filter>llm</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\scene_layer.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="..\..\browser.h">
