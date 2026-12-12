@@ -1320,6 +1320,10 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             # spending a turn on the 'inventory' tool (a human always sees this).
             "worn": p.get("worn") or {},
             "carrying": p.get("carrying") or [],
+            **({"stats": dict(p["stats"], note=(
+                "training_points are what a trainer spends (with his fee) to raise "
+                "a skill: none left means training would be wasted gold"))}
+               if p.get("stats") else {}),
         },
         "time_of_day": state.get("time_of_day"),
         "hour": state.get("hour"),
@@ -2342,6 +2346,18 @@ def _explore_target(state: dict, kb, direction: str = "", heading=None):
         if _rt:
             state["_explore_road"] = True
             return (p["tx"] + _rt[0], p["ty"] + _rt[1])
+    if _want and state.get("indoors"):
+        # Indoors, "explore north" means go out and on northward - not shuffle
+        # one map cell at a time through the rooms of the house you are in
+        # (three turns to cross the Britain healer's, 8 tiles each).
+        _here = [r for r in getattr(kb, "buildings", {}).values()
+                 if r["x0"] <= p["tx"] <= r["x1"] and r["y0"] <= p["ty"] <= r["y1"]]
+        _tries = state.get("_explore_out_tries", 0)
+        if _here and _tries == 0:
+            _b = max(_here, key=lambda r: (r["x1"] - r["x0"]) * (r["y1"] - r["y0"]))
+            _ox = (_b["x1"] + 6 if _want[0] > 0 else _b["x0"] - 6 if _want[0] < 0 else p["tx"])
+            _oy = (_b["y1"] + 6 if _want[1] > 0 else _b["y0"] - 6 if _want[1] < 0 else p["ty"])
+            return (_ox, _oy)
     cell = kb.MAP_CELL
     cx, cy = p["tx"] // cell, p["ty"] // cell
     seen = set(kb.visited_cells.get("world", []))
