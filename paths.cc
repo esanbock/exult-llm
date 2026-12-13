@@ -139,6 +139,9 @@ int Actor_pathfinder_client::get_step_cost(
 		cost *= 2;
 	}
 	if (poison && to.tz == 0) {
+		if (npc->shuns_swamp(to)) {
+			return -1;
+		}
 		cost *= 2;    // And avoid poison if possible.
 		// The agent names a far tile, not each bend of the road: a swamp is
 		// no way at all (unless dressed for it) until it says it will wade.

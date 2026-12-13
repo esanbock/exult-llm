@@ -44,6 +44,7 @@
 #include "effects.h"
 #ifdef USE_LLM_AGENT
 #	include "llm/agent.h"
+#	include "llm/agentserver.h"
 #endif
 #include "egg.h"
 #include "exult.h"
@@ -1486,7 +1487,42 @@ void Actor::follow(const Actor* leader) {
 	// NOTE:  Avoid delay when moving,
 	//  as it creates jerkiness.  AND,
 	//  0 retries if blocked.
+	Tile_coord t = pos;
+	for (int n = goaldist + 1; n > 0 && (t.tx != goal.tx || t.ty != goal.ty); --n) {
+		t = t.get_neighbor(Get_direction(t.ty - goal.ty, goal.tx - t.tx));
+		if (shuns_swamp(t)) {    // Not straight on, then: find a way round.
+			walk_path_to_tile(shuns_swamp(goal) ? leaderpos : goal, speed, delay, 2);
+			return;
+		}
+	}
 	walk_to_tile(goal, speed, delay, 0);
+}
+
+/*
+ *  A player steers the whole party round a swamp by eye. The LLM agent steers
+ *  only the Avatar, and those beside and behind waded in and were poisoned. So
+ *  while it leads, they keep out - unless the Avatar is in the swamp too.
+ */
+
+bool Actor::shuns_swamp(const Tile_coord& t) {
+#ifdef USE_LLM_AGENT
+	if (party_id < 0 || t.tz != 0 || !LLM_agent::Agent_server_running()) {
+		return false;
+	}
+	const auto swamp = [this](Actor* who, const Tile_coord& at) {
+		bool water;
+		bool poison;
+		get_tile_info(
+				who, gwin, gwin->get_map()->get_chunk(at.tx / c_tiles_per_chunk, at.ty / c_tiles_per_chunk),
+				at.tx % c_tiles_per_chunk, at.ty % c_tiles_per_chunk, water, poison);
+		return at.tz == 0 && poison;
+	};
+	return swamp(this, t) && !swamp(this, get_tile())
+		   && !swamp(gwin->get_main_actor(), gwin->get_main_actor()->get_tile());
+#else
+	ignore_unused_variable_warning(t);
+	return false;
+#endif
 }
 
 /*
