@@ -552,7 +552,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   continue - Advance an NPC's speech to the next page (npc_text showing but not
             conversation_active). params: none.
   dismiss - Close/cancel a menu, sign, or popup. params: none.
-  combat  - Toggle auto-fight mode on/off. params: none.
+  combat  - Draw weapons, the whole party, or put them away. params:
+            {"on":true} or {"on":false}; none = the other way round.
   attack  - Focus-attack a creature: params: {"name":"<creature>"} or omit =
             nearest HOSTILE. With "name", "tx" and "ty" of a THING (a locked
             chest, a door) you strike at that until it breaks, if it can.[[tip]] For monsters OUTSIDE town; do NOT attack townsfolk.[[/tip]]
@@ -2450,6 +2451,8 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
     if (action.get("type") in ("use", "take", "pickup", "drop", "equip", "read")
             and action.get("item") and not action.get("name")):
         action["name"] = action.pop("item")
+    if action.get("type") == "combat" and action.get("on") is not None:
+        action["on"] = int(str(action["on"]).strip().lower() in ("true", "1", "on", "yes"))
     # "torch x5" is how a container lists five of them.
     for _nkey in ("name", "item"):
         if isinstance(action.get(_nkey), str):

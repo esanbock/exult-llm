@@ -2608,8 +2608,14 @@ namespace LLM_agent {
 		}
 
 		if (type == "combat") {
-			ActionCombat(nullptr);
-			return "{\"ok\":true,\"did\":\"combat\"}";
+			// "on" says which is wanted; a bare toggle drew the weapons of a party
+			// already at peace, and the timid one ran off from nothing.
+			long want = gwin->in_combat() ? 0 : 1;
+			get_int(action_json, "on", want);
+			if ((want != 0) != gwin->in_combat()) {
+				ActionCombat(nullptr);
+			}
+			return std::string("{\"ok\":true,\"did\":\"combat\",") + json_bool("fighting", gwin->in_combat()) + "}";
 		}
 
 		if (type == "attack") {
