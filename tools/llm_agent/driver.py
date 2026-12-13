@@ -6794,7 +6794,7 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     route = kb.find_route(here, goal)
     if route:
         print(f"[{step:03d}] following the trail to {goal}: {len(route)} points")
-        k, misses = 0, 0
+        k, misses, blocked = 0, 0, set()
         while k < len(route) and not w["stop"]:
             # Head for the furthest point that can be planned from here.
             ahead = [k]
@@ -6802,7 +6802,14 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
                 ahead.append(ahead[-1] + 1)
             hop = next((i for i in reversed(ahead[-4:]) if plan(route[i])), None)
             if hop is None:
-                w["stop"] = "found no way on from there"
+                # A gap in the trail can have a mountain in it: go another way.
+                blocked.add((tuple(w["at"]), tuple(route[k])))
+                if k:
+                    blocked.add((tuple(route[k - 1]), tuple(route[k])))
+                route = kb.find_route(w["at"], goal, avoid=blocked) if len(blocked) < 12 else []
+                k = 0
+                if not route:
+                    w["stop"] = "found no way on from there"
             elif walk(route[hop]):
                 k, misses = hop + 1, 0
             else:

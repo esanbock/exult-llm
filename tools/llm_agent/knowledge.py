@@ -2011,7 +2011,7 @@ class KnowledgeBase:
         nodes.append([int(t[0]), int(t[1])])
         return len(nodes) - 1
 
-    def find_route(self, a, b, reach: int = 45) -> list:
+    def find_route(self, a, b, reach: int = 45, avoid=()) -> list:
         """Points to walk through from a to b along ways walked before, or []
         if they do not join up. The ends may be a short way off the trail."""
         import heapq
@@ -2028,8 +2028,10 @@ class KnowledgeBase:
                 if d(nodes[i], nodes[j]) <= 8:
                     near.setdefault(i, set()).add(j)
                     near.setdefault(j, set()).add(i)
-        # Off the trail counts double: that ground is not known to be open.
-        heap = [(2 * d(a, n), k, -1) for k, n in enumerate(nodes) if d(a, n) <= reach + 20]
+        # Off the trail counts for more: that ground is not known to be open.
+        # (avoid: (from, to) pairs found to be blocked.)
+        heap = [(4 * d(a, n), k, -1) for k, n in enumerate(nodes) if d(a, n) <= reach + 20
+                and (tuple(a), tuple(n)) not in avoid]
         heapq.heapify(heap)
         came: dict = {}
         best, end = None, None
@@ -2045,13 +2047,14 @@ class KnowledgeBase:
             if best is not None and cost >= best:
                 break
             for m in near.get(k, ()):
-                if m not in came:
+                if m not in came and (tuple(nodes[k]), tuple(nodes[m])) not in avoid:
                     heapq.heappush(heap, (cost + d(nodes[k], nodes[m]), m, k))
             # Pieces of trail with a gap between them (a walk broken off): across
             # it is unknown ground, so only where no walked way is near as short.
             for m, n in enumerate(nodes):
                 gap = d(nodes[k], n)
-                if m not in came and m not in near.get(k, ()) and gap <= 60:
+                if (m not in came and m not in near.get(k, ()) and gap <= 60
+                        and (tuple(nodes[k]), tuple(n)) not in avoid):
                     heapq.heappush(heap, (cost + 3 * gap + 20, m, k))
         path = []
         while end is not None and end >= 0:
