@@ -490,6 +490,10 @@ USECODE_INTRINSIC(set_npc_prop) {
 				}
 				delta /= 2;    // Verified.
 			}
+			if (prop == static_cast<int>(Actor::health) && delta < 0 && npc->is_in_party()) {
+				// Traps in the script take health this way, unseen by reduce_health.
+				gwin->get_effects()->note_blow(nullptr, npc, -delta, "");
+			}
 			if (prop != static_cast<int>(Actor::sex_flag)) {
 				delta += npc->get_property(prop);    // NOT for gender.
 			}

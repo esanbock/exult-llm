@@ -66,6 +66,7 @@ public:
 		int         points;
 		const char* result;    // "", "knocked out" or "killed".
 		int         dx, dy;    // The one hit, from the avatar.
+		int         tx, ty;    // And the very spot.
 	};
 
 private:

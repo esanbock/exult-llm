@@ -2276,7 +2276,8 @@ namespace LLM_agent {
 			for (const auto& b : eff->get_blows()) {
 				os << (bfirst ? "" : ",") << '{' << json_int("seq", b.seq) << ',' << json_str("who", b.who) << ','
 				   << json_str("whom", b.whom) << ',' << json_int("points", b.points) << ',' << json_str("result", b.result)
-				   << ',' << json_int("dx", b.dx) << ',' << json_int("dy", b.dy) << '}';
+				   << ',' << json_int("dx", b.dx) << ',' << json_int("dy", b.dy) << ','
+				   << json_int("tx", b.tx) << ',' << json_int("ty", b.ty) << '}';
 				bfirst = false;
 			}
 		}

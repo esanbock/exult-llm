@@ -1228,7 +1228,9 @@ def _tell_blows(blows: list, me=None) -> list:
             continue
         k = (nm(b.get("who") or ""), nm(b.get("whom") or "someone"))
         t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0,
-                                "missed": 0, "stopped": 0})
+                                "missed": 0, "stopped": 0, "at": []})
+        if not k[0] and b.get("tx") is not None and (b["tx"], b["ty"]) not in t["at"]:
+            t["at"].append((b["tx"], b["ty"]))      # where the trap or fire was
         t["n"] += b.get("result") not in ("missed", "stopped")
         t["points"] += max(0, b.get("points", 0))
         if b.get("result") in t:
@@ -1237,7 +1239,9 @@ def _tell_blows(blows: list, me=None) -> list:
         bits = []
         if t["n"]:
             bits.append((f"{who} hit {whom}" if who else f"{whom} lost health")
-                        + (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}")
+                        + (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}"
+                        + (" - nobody struck: a trap, fire or sickness, at "
+                           + " ".join(f"({x},{y})" for x, y in t["at"][:3]) if t["at"] else ""))
         elif who:
             bits.append(f"{who} struck at {whom}")
         if t["missed"]:
