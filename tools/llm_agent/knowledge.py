@@ -976,6 +976,15 @@ class KnowledgeBase:
         if not npc or npc == "?" or not choices:
             return
         rec = self._npc_rec(npc)
+        # Replies to a question (Yes/No, the lettered answers of a test) are not
+        # topics: marked "asked", they looked like something already covered.
+        for fld in ("topics_offered", "topics_asked"):
+            if rec.get(fld):
+                rec[fld] = [t for t in rec[fld] if not self._is_reply(t)]
+        choices = [c for c in choices if not self._is_reply(c)]
+        if not choices:
+            rec["_cur_menu_sig"] = None
+            return
         # Flat union (kept for back-compat / quick 'ever seen' checks).
         seen = rec.setdefault("topics_offered", [])
         for c in choices:
@@ -996,6 +1005,11 @@ class KnowledgeBase:
             node["options"] = opts
             rec["_cur_menu_sig"] = sig
 
+    @staticmethod
+    def _is_reply(text) -> bool:
+        """A reply to a question, rather than a topic to ask about."""
+        return bool(re.match(r"(yes|no|[a-e]: .*)$", str(text).strip(), re.I))
+
     def record_npc_choice_taken(self, npc: str, topic: str) -> None:
         """Record that the agent asked this topic (a branch it explored). Marks
         it asked within the CURRENT menu node and sets it as the parent for the
@@ -1005,6 +1019,9 @@ class KnowledgeBase:
         rec = self._npc_rec(npc)
         asked = rec.setdefault("topics_asked", [])
         topic = str(topic).strip()
+        if self._is_reply(topic):
+            self._npc_transcript_add(npc, {"me": topic})
+            return
         if topic and topic not in asked:
             asked.append(topic)
         rec["topics_asked"] = asked[-60:]

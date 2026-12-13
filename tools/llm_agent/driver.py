@@ -1112,6 +1112,10 @@ def _recognize_place(objects: list, nearby: list, state: dict = None) -> str:
 _SEEN_FROM_OUTSIDE = ("door", "sign", "gate", "stair", "ladder", "portcullis")
 
 
+# Tiles from the avatar to the edge of the game view (512x384 at 8 pixels a tile).
+_SCREEN_X, _SCREEN_Y = 32, 24
+
+
 def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     """Trim the raw observation to what a person at the screen would perceive.
     Done once, right after observing, so the prompt, 'look', place memory and
@@ -1161,12 +1165,19 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     if "objects" in state:
         state["objects"] = kept
 
+    # Speech is text over the speaker's head, so it only reaches the player from
+    # on screen. The engine reports it from anywhere on the loaded map: the agent
+    # "heard" a tavern 130 tiles off, and who was in it.
+    heard = []
     for a in state.get("ambient_speech") or []:
         if isinstance(a, dict) and a.get("dx") is not None and "from" not in a:
             dx, dy = a.pop("dx"), a.pop("dy", 0)
-            far = abs(dx) > 20 or abs(dy) > 14
-            a["from"] = (_compass(dx, dy)
-                         + (" tiles away, out of sight" if far else " tiles away"))
+            if abs(dx) > _SCREEN_X or abs(dy) > _SCREEN_Y:
+                continue
+            a["from"] = _compass(dx, dy) + " tiles away"
+        heard.append(a)
+    if "ambient_speech" in state:
+        state["ambient_speech"] = heard
 
     if kb is not None:
         ids = kb.npc_ids
