@@ -3097,6 +3097,8 @@ int Actor::reduce_health(
 	// query this here because die() will reset is_in_party.
 	const bool in_party = is_in_party();
 
+	gwin->get_effects()->note_blow(
+			attacker, this, delta, is_dying() ? "killed" : (val <= 0 && !get_flag(Obj_flags::asleep)) ? "knocked out" : "");
 	if (is_dying()) {
 		die(attacker);
 	} else if (val <= 0 && !get_flag(Obj_flags::asleep)) {

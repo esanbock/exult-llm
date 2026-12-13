@@ -311,6 +311,11 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   turns_since_progress (int)  - turns since you last made REAL progress (resolved
                                 a quest or met a new person).[[tip]] If this grows large,
                                 what you're doing ISN'T working - change strategy.[[/tip]]
+  enemies                     - hostile creatures in sight, nearest first: how far,
+                                whether they came closer, whom they are attacking.
+  fight                       - blows struck near you since your last turn: who hit
+                                whom, for how much, and who was killed by whom.
+  health_changed              - whose health changed since your last turn.
   hungry                      - who in the party, you included, needs to eat:
                                 HUNGRY at food 9 or less, VERY HUNGRY at 4,
                                 STARVING (losing health) at 0.
@@ -1181,6 +1186,28 @@ _SEEN_FROM_OUTSIDE = ("door", "sign", "gate", "stair", "ladder", "portcullis")
 _SCREEN_X, _SCREEN_Y = 32, 24
 
 
+def _tell_blows(blows: list, me=None) -> list:
+    """Who struck whom since the last turn: "Iolo hit fighter 3 times for 14 and
+    killed them". Several of one name can't be told apart, so they are counted."""
+    def nm(n):
+        return "you" if n and n in (me, "Avatar") else n
+    told = {}
+    for b in blows:
+        k = (nm(b.get("who") or ""), nm(b.get("whom") or "someone"))
+        t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0})
+        t["n"] += 1
+        t["points"] += max(0, b.get("points", 0))
+        if b.get("result") in t:
+            t[b["result"]] += 1
+    out = []
+    for (who, whom), t in told.items():
+        s = (f"{who} hit {whom}" if who else f"{whom} lost health")
+        s += (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}"
+        ends = [f"{e} {t[e]}" for e in ("knocked out", "killed") if t[e]]
+        out.append(s + (": " + ", ".join(ends) if ends else ""))
+    return out
+
+
 def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     """Trim the raw observation to what a person at the screen would perceive.
     Done once, right after observing, so the prompt, 'look', place memory and
@@ -1242,6 +1269,46 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         session["heard_upto"] = _last
         if _upto is not None and _upto <= _last:
             state["ambient_speech"] = [a for a in _all if a.get("seq", 0) > _upto]
+    # Enemies in sight, nearest first, and whether they have come closer.
+    _foes, _now = [], {}
+    for n in state.get("nearby") or []:
+        if n.get("in_party") or n.get("dead") or not (n.get("hostile") or n.get("attacking")):
+            continue
+        if abs(n.get("dx", 99)) > _SCREEN_X or abs(n.get("dy", 99)) > _SCREEN_Y:
+            continue
+        d = max(abs(n["dx"]), abs(n["dy"]))
+        _was = ((session or {}).get("foes_told") or {}).get(n.get("num"))
+        _now[n.get("num")] = d
+        _foes.append(f"{n.get('name')} {_compass(n['dx'], n['dy'])}"
+                     + (f" (was {_was} away)" if _was is not None and _was != d else "")
+                     + (f", attacking {n['attacking']}" if n.get("attacking") else "")
+                     + (f", {n['condition']}" if n.get("condition") not in (None, "hostile") else ""))
+    if _foes:
+        state["enemies"] = _foes
+    # And whose health changed since you were last told.
+    _hp = {"you": (state.get("player") or {}).get("hp")}
+    for m in state.get("party_members") or []:
+        _hp[m.get("name")] = m.get("hp")
+    _hurt = [f"{w} {o} -> {_hp[w]}" for w, o in ((session or {}).get("hp_told") or {}).items()
+             if isinstance(o, int) and isinstance(_hp.get(w), int) and _hp[w] != o]
+    if _hurt:
+        state["health_changed"] = _hurt
+    if session is not None:
+        session["_tell"] = {"hp_told": _hp, "foes_told": _now}
+    # Blows struck since the last turn, summed up: without them a fight is only
+    # people vanishing, and nobody can tell whether friend or stranger won it.
+    _blows = state.pop("blows", None)
+    if _blows is not None and session is not None:
+        _last = max([b.get("seq", 0) for b in _blows], default=0)
+        _upto = session.get("blows_upto")
+        session["blows_upto"] = _last
+        if _upto is not None and _upto <= _last:
+            session.setdefault("blows_unshown", []).extend(
+                b for b in _blows if b.get("seq", 0) > _upto
+                and abs(b.get("dx", 0)) <= _SCREEN_X and abs(b.get("dy", 0)) <= _SCREEN_Y)
+        if session.get("blows_unshown"):
+            state["fight"] = _tell_blows(session["blows_unshown"],
+                                         (state.get("player") or {}).get("name"))
     # What was said while no prompt went out (a page of speech clicked through).
     heard = []
     for a in ((session or {}).get("heard_unshown") or []) + (state.get("ambient_speech") or []):
@@ -1461,6 +1528,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Near the top: your own hunger was a bare number among your stats and
         # a companion's a word in the party list, and both were overlooked.
         "hungry": _who_is_hungry(state),
+        "enemies": state.get("enemies") or None,
+        "fight": state.get("fight") or None,
+        "health_changed": state.get("health_changed") or None,
         "player": {
             "tx": p.get("tx"), "ty": p.get("ty"), "tz": p.get("tz", 0),
             "hp": p.get("hp"), "max_hp": p.get("max_hp"),
@@ -3746,6 +3816,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["explore_bearing"] = None
         _user = summarize_state(state, kb, session.pop("last_look", ""), alert, squeeze)
         session.pop("heard_unshown", None)     # told now
+        session.pop("blows_unshown", None)
+        session.update(session.pop("_tell", None) or {})
+        for _k in ("enemies", "health_changed"):
+            if state.get(_k):
+                print(f"[{step:03d}] {_k}: " + "; ".join(state[_k]))
+        for _b in state.get("fight") or []:
+            if "killed" in _b or "knocked out" in _b:
+                kb.record_action(_b)
+            print(f"[{step:03d}] fight: {_b}")
         # Operator THROTTLE: wait N ms BEFORE sending the request to ollama, to
         # cool the LLM box when it runs hot (spaces out the GPU-heavy inference
         # calls). Default 0 (no effect); live-adjustable 1-1000 ms via the

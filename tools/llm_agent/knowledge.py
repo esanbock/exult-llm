@@ -1017,7 +1017,7 @@ class KnowledgeBase:
         return best[1] if best else None
 
     _WILD = ("evergreen", "tree", "bush", "rock", "cattails", "water", "weeds",
-             "grass", "mud", "stump", "log", "flower", "plant", "boulder")
+             "grass", "mud", "stump", "log", "flower", "plant", "boulder", "mountain")
 
     def is_not_a_building(self, r: dict) -> bool:
         """A tree canopy or rock overhang also covers ground like a roof does:
@@ -1052,7 +1052,7 @@ class KnowledgeBase:
                 + (f"\"{r['sign']}\" (its sign; looks like a {r['looks_like']})"
                    if r.get("sign") else f"{r['looks_like']}")
                 + f" at ({r['x0']}-{r['x1']},{r['y0']}-{r['y1']})"
-                + (" - you are INSIDE" if d == 0 else f", {d} tiles {ns + ew or 'here'}")
+                + (" - all around you" if d == 0 else f", {d} tiles {ns + ew or 'here'}")
                 + (", 2 floors" if r.get("two_floors") else "")
                 + (f"; has: {items}" if items else "")
                 + (f"; people seen inside: {seen}" if seen else "")

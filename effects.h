@@ -59,9 +59,20 @@ public:
 		int              dx, dy;    // From the avatar, when it was said.
 	};
 
+	// The last blows struck, oldest first: who hit whom, and how it ended.
+	struct Blow {
+		int         seq;
+		std::string who, whom;    // who is empty for hunger, cold, poison...
+		int         points;
+		const char* result;    // "", "knocked out" or "killed".
+		int         dx, dy;    // The one hit, from the avatar.
+	};
+
 private:
 	std::deque<Heard> heard;
 	int               heard_seq = 0;
+	std::deque<Blow>  blows;
+	int               blow_seq = 0;
 	void              note_heard(const char* msg, Game_object* item);
 
 	Game_window*                               gwin;       // Handy pointer.
@@ -93,6 +104,12 @@ public:
 	const std::deque<Heard>& get_heard() const {
 		return heard;
 	}
+
+	const std::deque<Blow>& get_blows() const {
+		return blows;
+	}
+
+	void note_blow(Game_object* attacker, Game_object* victim, int points, const char* result);
 
 	// Remove just the weather.
 	void remove_weather_effects(int dist = 0);

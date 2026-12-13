@@ -1222,6 +1222,15 @@ namespace LLM_agent {
 					if (hostile) {
 						os << ',' << json_bool("hostile", true);
 					}
+					// Whom they are going for: seen on screen, they turn and
+					// close in on someone.
+					if (!npc->is_dead() && !npc->get_flag(Obj_flags::asleep)
+						&& npc->get_schedule_type() == Schedule::combat) {
+						Game_object* prey = npc->get_target();
+						if (Actor* pa = prey ? prey->as_actor() : nullptr) {
+							os << ',' << json_str("attacking", pa == av ? std::string("you") : person_name(pa));
+						}
+					}
 				}
 				// Status the agent should know before trying to interact - most
 				// importantly SLEEPING (can't be talked to). Report the most
@@ -1712,6 +1721,19 @@ namespace LLM_agent {
 				os << (hfirst ? "" : ",") << '{' << json_int("seq", h.seq) << ',' << json_str("who", person_name(obj.get()))
 				   << ',' << json_str("said", h.msg) << ',' << json_int("dx", h.dx) << ',' << json_int("dy", h.dy) << '}';
 				hfirst = false;
+			}
+		}
+		os << ']';
+
+		// Who struck whom lately. Without it a fight is only people vanishing.
+		os << ',' << "\"blows\":[";
+		if (Effects_manager* eff = gwin->get_effects()) {
+			bool bfirst = true;
+			for (const auto& b : eff->get_blows()) {
+				os << (bfirst ? "" : ",") << '{' << json_int("seq", b.seq) << ',' << json_str("who", b.who) << ','
+				   << json_str("whom", b.whom) << ',' << json_int("points", b.points) << ',' << json_str("result", b.result)
+				   << ',' << json_int("dx", b.dx) << ',' << json_int("dy", b.dy) << '}';
+				bfirst = false;
 			}
 		}
 		os << ']';
@@ -2279,6 +2301,34 @@ namespace LLM_agent {
 			// correct one. Fall back to carrying it if none accept.
 			Game_object_shared keep;
 			found->remove_this(&keep);
+			// Where it belongs comes first, and what is worn there goes into
+			// the pack: a sword ended up on the belt beside a dagger in hand.
+			{
+				int best = -1;
+				int alt1 = -1;
+				int alt2 = -1;
+				av->get_prefered_slots(found, best, alt1, alt2);
+				if (best == both_hands) {
+					best = lhand;
+				}
+				if (best >= 0 && best != backpack && best <= ucont) {
+					Game_object*       old = av->get_readied(best);
+					Game_object_shared old_keep;
+					if (old) {
+						old->remove_this(&old_keep);
+					}
+					const bool on = av->add_readied(found, best, false, false);
+					if (old && !(on ? put_in_pack(av, old) : av->add_readied(old, best, true, true))) {
+						old->set_invalid();
+						old->move(at.tx, at.ty, at.tz);
+					}
+					if (on) {
+						return "{\"ok\":true,\"did\":\"equip\",\"item\":\"" + json_escape(nm) + "\",\"slot\":"
+							   + std::to_string(best)
+							   + (old ? ",\"note\":\"put away: " + json_escape(old->get_name()) + "\"" : std::string()) + "}";
+					}
+				}
+			}
 			static const int try_slots[] = {rhand, lhand, head, torso, legs, feet,
 											belt, amulet, cloak, gloves, lfinger,
 											rfinger, quiver, backpack};
@@ -3258,7 +3308,10 @@ namespace LLM_agent {
 				if (!wlow.empty()) {
 					std::string nlow = obj->get_name();
 					std::transform(nlow.begin(), nlow.end(), nlow.begin(), ::tolower);
-					if (nlow.find(wlow) == std::string::npos) {
+					// Or as the state calls it: "fighter body".
+					std::string slow = agent_obj_name(obj);
+					std::transform(slow.begin(), slow.end(), slow.begin(), ::tolower);
+					if (nlow.find(wlow) == std::string::npos && slow.find(wlow) == std::string::npos) {
 						continue;
 					}
 				}
