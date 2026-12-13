@@ -2155,6 +2155,8 @@ namespace LLM_agent {
 				os << json_str("name", obj->get_name());
 				os << ',' << json_int("dx", ot.tx - at.tx);
 				os << ',' << json_int("dy", ot.ty - at.ty);
+				// Not for the agent's eyes: whether a lockpick did its work.
+				os << ',' << json_bool("lock_holds", obj->get_framenum() % 4 >= 2);
 				os << ',' << json_bool("closed", closed);
 				os << '}';
 			}

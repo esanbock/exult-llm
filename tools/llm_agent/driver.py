@@ -6575,17 +6575,27 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 # gave. Three picks broke on one chest, each reported as plain
                 # success. Look at the thing again and say what happened.
                 if "lockpick" in str(action.get("name") or "").lower():
+                    def _picks(_st):
+                        _n = [re.match(r"(\d*) ?lockpick", str(n if isinstance(n, str) else
+                                                              (n or {}).get("name", "")).lower())
+                              for n in ((_st.get("player") or {}).get("carrying") or [])]
+                        return sum(int(m.group(1) or 1) for m in _n if m)
+                    time.sleep(1.5)     # it is tried before our eyes
                     try:
                         _ls = exult.observe()
                     except Exception:
                         _ls = {}
                     _still = [o for o in (_ls.get("objects") or []) + (_ls.get("doors") or [])
-                              if "locked" in str(o.get("name") or "").lower()
+                              if ("locked" in str(o.get("name") or "").lower()
+                                  or o.get("lock_holds"))
                               and max(abs(o.get("dx", 9)), abs(o.get("dy", 9))) <= 3]
-                    _left = sum(1 for n in ((_ls.get("player") or {}).get("carrying") or [])
-                                if "lockpick" in str(n if isinstance(n, str) else
-                                                     (n or {}).get("name", "")).lower())
-                    if _still:
+                    _left = _picks(_ls)
+                    if _still and _left >= _picks(state):
+                        outcome = f" -> no use: no lockpick opens this {_still[0].get('name')}"
+                        session["last_bump"] = (
+                            f"The {_still[0].get('name')} is STILL LOCKED and your pick is whole: "
+                            "this lock is not one that can be picked. It wants its key.")
+                    elif _still:
                         outcome = (" -> the lockpick BROKE; the "
                                    f"{_still[0].get('name')} is STILL LOCKED")
                         session["last_bump"] = (
