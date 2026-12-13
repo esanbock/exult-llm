@@ -4438,7 +4438,8 @@ void LLM_agent_view_opened(int tx, int ty, int tiles_w, int tiles_h) {
 		const Tile_coord  t    = o->get_tile();
 		const int         dx   = t.tx - tx;
 		const int         dy   = t.ty - ty;
-		if (name.empty() || std::abs(dx) > tiles_w / 2 || std::abs(dy) > tiles_h / 2) {
+		// The view leaves out everything above lift 3: roofs and upper floors.
+		if (name.empty() || t.tz >= 4 || std::abs(dx) > tiles_w / 2 || std::abs(dy) > tiles_h / 2) {
 			continue;
 		}
 		std::string where;
