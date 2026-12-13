@@ -140,6 +140,15 @@ int Actor_pathfinder_client::get_step_cost(
 	}
 	if (poison && to.tz == 0) {
 		cost *= 2;    // And avoid poison if possible.
+		// The agent names a far tile, not each bend of the road: go well out
+		// of the way rather than wade through a swamp (unless dressed for it).
+		extern long g_pathfind_budget;    // >= 0 during an agent goto.
+		if (g_pathfind_budget >= 0) {
+			Actor::get_tile_info(npc, gwin, olist, tx, ty, water, poison);
+			if (poison) {
+				cost *= 3;
+			}
+		}
 	}
 	// Get 'flat' shapenum.
 	const ShapeID flat     = olist->get_flat(tx, ty);

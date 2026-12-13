@@ -2507,6 +2507,7 @@ _LOCAL_MAP_LEGEND = {
     "W": "a building wall or roof at your height",
     "=": "a fence or barrier (look for a gap or gate)",
     "~": "water",
+    "%": "swamp: you can wade in, but it poisons",
     "#": "blocked at your height (wall, tree, furniture...)",
     ".": "floor you can stand on at your height",
     "v": "open air: nothing at your height, ground below (you can't walk there)",

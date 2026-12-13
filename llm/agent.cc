@@ -436,6 +436,29 @@ namespace {
 					}
 				}
 			}
+
+			// Swamp: walkable, but it poisons. A player sees it on the screen.
+			if (at.tz == 0) {
+				for (int gy = 0; gy < dimy; ++gy) {
+					for (int gx = 0; gx < dimx; ++gx) {
+						if (rows[gy][gx] != '.') {
+							continue;
+						}
+						const int        wx = (at.tx + (gx - cxg) + c_num_tiles) % c_num_tiles;
+						const int        wy = (at.ty + (gy - cyg) + c_num_tiles) % c_num_tiles;
+						Map_chunk* const pc = gwin->get_map()->get_chunk(
+								wx / c_tiles_per_chunk, wy / c_tiles_per_chunk);
+						bool water  = false;
+						bool poison = false;
+						Actor::get_tile_info(
+								av, gwin, pc, wx % c_tiles_per_chunk, wy % c_tiles_per_chunk,
+								water, poison);
+						if (poison) {
+							rows[gy][gx] = '%';
+						}
+					}
+				}
+			}
 		}
 
 		auto plot = [&](int tx, int ty, char c) {
