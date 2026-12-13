@@ -4577,7 +4577,16 @@ namespace LLM_agent {
 			// If not found in the world (and a name was given), also check the
 			// avatar's OWN inventory - a human double-clicks carried items too
 			// (drink a potion, read a scroll, use a tool/sextant in the pack).
-			Actor* item_owner = nullptr;    // companion carrying it, if any
+			// The same when the one lying here is somebody else's: we bought
+			// mutton, and ate the butcher's off his counter.
+			Actor*       item_owner = nullptr;    // companion carrying it, if any
+			Game_object* not_ours   = nullptr;
+			long         named_tx   = 0;
+			if (best && !wlow.empty() && best->is_dragable() && !best->get_flag(Obj_flags::okay_to_take)
+				&& !get_int(action_json, "tx", named_tx)) {
+				not_ours = best;
+				best     = nullptr;
+			}
 			if (!best && !wlow.empty()) {
 				Container_game_object* pack = av->get_readied(backpack)
 						? av->get_readied(backpack)->as_container()
@@ -4621,6 +4630,9 @@ namespace LLM_agent {
 						}
 					}
 				}
+			}
+			if (!best) {
+				best = not_ours;
 			}
 			if (!best) {
 				// Report visible-but-far so the agent can walk over (like take).
@@ -4769,6 +4781,7 @@ namespace LLM_agent {
 			// looks or lies different afterwards (a hidden door that swings
 			// open), as the player sees at once.
 			const bool             in_world = !best->get_owner();
+			const bool             theirs   = in_world && best == not_ours;
 			const Tile_coord       was      = best->get_tile();
 			const int              was_shape = best->get_shapenum();
 			const int              was_frame = best->get_framenum();
@@ -4781,6 +4794,9 @@ namespace LLM_agent {
 				const bool changed = !now || now->get_owner() || now->get_shapenum() != was_shape
 									 || now->get_framenum() != was_frame || now->get_tile() != was;
 				seen += "," + json_bool("changed", changed);
+				if (theirs) {
+					seen += "," + json_bool("someone_elses", true);
+				}
 			}
 			// Not consumed (the item never asked for a click): clear it so it
 			// can't answer some later, unrelated click.
