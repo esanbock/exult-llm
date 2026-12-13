@@ -3540,9 +3540,11 @@ namespace LLM_agent {
 			if (get_string(action_json, "on", on) && !on.empty()) {
 				std::string olow = on;
 				std::transform(olow.begin(), olow.end(), olow.begin(), ::tolower);
-				Game_object* found = nullptr;
+				Game_object* found = (olow == "me" || olow == "myself" || olow == "self" || olow == "avatar") ? av : nullptr;
 				std::vector<Actor*> people;
-				gwin->get_nearby_npcs(people);
+				if (!found) {
+					gwin->get_nearby_npcs(people);
+				}
 				for (Actor* a : people) {
 					std::string l = a ? person_name(a) : std::string();
 					std::transform(l.begin(), l.end(), l.begin(), ::tolower);
