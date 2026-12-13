@@ -185,8 +185,12 @@ class KnowledgeBase:
         if not path:
             return
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            # Write beside it, then swap: a kill in mid-write must not leave
+            # half a file where the agent's whole memory was.
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.to_dict(), f, indent=2)
+            os.replace(tmp, path)
         except OSError:
             pass
 

@@ -6602,7 +6602,7 @@ def run_loop(args, window: "ThoughtsWindow", ollama, exult_proc=None) -> None:
                 # only LLM turns are saved.
                 if session.get("last_action_type") in ("goto", "move"):
                     _wait_for_arrival(exult, window, kb, args, step, session)
-                if args.memory_file and step % 5 == 0:
+                if args.memory_file:     # every turn: a crash loses nothing
                     kb.save(args.memory_file)
                 # Periodically save the GAME so progress survives a crash/close.
                 # Wall-clock gated (default 30 min) - NOT per-turn - because an
