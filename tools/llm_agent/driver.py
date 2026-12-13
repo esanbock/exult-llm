@@ -551,6 +551,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   set_combat_mode - How you fight. params: {"mode":
             "nearest"|"weakest"|"strongest"|"berserk"|"defend"|"flank"|"flee"|
             "protect"|"random"|"manual"} ("flee" to retreat, "defend" when hurt).
+            For the whole party; add {"who":"Spark"} for one of you alone - a
+            wounded companion can "flee" while the others fight on.
   feed    - EMERGENCY only: refill food when you have NOTHING edible in your
             pack. Normally you EAT the real way instead: "use" a food item you
             are carrying (see below).
@@ -1309,12 +1311,15 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         d = max(abs(n["dx"]), abs(n["dy"]))
         _was = ((session or {}).get("foes_told") or {}).get(n.get("id"))
         _now[n.get("id")] = d
-        _foes.append(f"{n.get('name')} {_compass(n['dx'], n['dy'])}"
+        _foes.append(f"{n.get('name')} {_compass(n['dx'], n['dy']).split()[0]} {d}"
                      + (f" (was {_was} away)" if _was is not None and _was != d else "")
                      + (f", attacking {n['attacking']}" if n.get("attacking") else "")
                      + (f", {n['condition']}" if n.get("condition") not in (None, "hostile") else ""))
     if _foes:
         state["enemies"] = _foes
+        if not state.get("in_combat") and any(", attacking" in f for f in _foes):
+            state["standing_by"] = ("You are NOT in combat mode: none of you strikes back. "
+                                    '"attack" a foe, or "combat", and the whole party fights.')
     # And whose health changed since you were last told.
     _hp = {"you": (state.get("player") or {}).get("hp")}
     for m in state.get("party_members") or []:
@@ -1559,6 +1564,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Near the top: your own hunger was a bare number among your stats and
         # a companion's a word in the party list, and both were overlooked.
         "hungry": _who_is_hungry(state),
+        "standing_by": state.get("standing_by") or None,
         "wounded": _who_is_wounded(state),
         "poisoned": _who_is_poisoned(state),
         "enemies": state.get("enemies") or None,
@@ -1667,6 +1673,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             + (", asleep" if m.get("asleep") else "")
             + (", DEAD" if m.get("dead") else "")
             + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
+            + (f", fights: {m['fights']}" if m.get("fights") not in (None, "", "nearest") else "")
             + (", with you" if max(abs(m.get("dx", 0)), abs(m.get("dy", 0))) <= 12
                else f", NOT with you: {_compass(m.get('dx', 0), m.get('dy', 0))} tiles away")
             + ")"

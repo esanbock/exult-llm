@@ -143,6 +143,8 @@ def show(p, keys=(), full=False, system=False):
     for k in ("enemies", "fight", "health_changed"):
         for b in v.get(k) or []:
             print(k.upper().replace("HEALTH_CHANGED", "HEALTH") + ":", b)
+    if v.get("standing_by"):
+        print("STANDING_BY:", v["standing_by"])
     if v.get("wounded"):
         print("WOUNDED:", v["wounded"])
     if v.get("poisoned"):

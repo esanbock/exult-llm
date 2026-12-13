@@ -995,6 +995,12 @@ namespace LLM_agent {
 	}
 
 	// A companion on screen: a player opens their pack from where he stands.
+	const char* attack_mode_name(int mode) {
+		static const char* const names[] = {"nearest", "weakest", "strongest", "berserk", "protect",
+											"defend",  "flank",   "flee",      "random",  "manual"};
+		return mode >= 0 && mode < 10 ? names[mode] : "";
+	}
+
 	bool with_us(Actor* av, Actor* who) {
 		return who->get_tile().distance_2d(av->get_tile()) <= 16;
 	}
@@ -1224,6 +1230,7 @@ namespace LLM_agent {
 														   ? "fighting"
 														   : "doing something else")
 				   << ',' << json_int("schedule", m->get_schedule_type()) << ','
+				   << json_str("fights", attack_mode_name(m->get_attack_mode())) << ','
 				   << json_bool("dead", m->is_dead()) << '}';
 			}
 		}
@@ -2234,8 +2241,8 @@ namespace LLM_agent {
 		}
 
 		if (type == "set_combat_mode") {
-			// Set how the avatar (and party) fight when in combat. Names map to
-			// Exult's Attack_mode enum.
+			// Set how the avatar (and party), or the one named in "who", fights
+			// when in combat. Names map to Exult's Attack_mode enum.
 			string mode;
 			get_string(action_json, "mode", mode);
 			std::transform(mode.begin(), mode.end(), mode.begin(), ::tolower);
@@ -2250,6 +2257,23 @@ namespace LLM_agent {
 				return "{\"ok\":false,\"error\":\"unknown combat mode\"}";
 			}
 			Actor* cav = gwin->get_main_actor();
+			string one;
+			get_string(action_json, "who", one);
+			if (!one.empty()) {
+				const std::string olow = lower(one);
+				Actor*            list[16];
+				const int         cnt = gwin->get_party(list, 1);
+				for (int i = 0; i < cnt; i++) {
+					if (list[i]
+						&& (lower(person_name(list[i])).find(olow) != std::string::npos
+							|| (list[i] == cav && (olow == "me" || olow == "you" || olow == "avatar")))) {
+						list[i]->set_attack_mode(it->second, true);
+						return "{\"ok\":true,\"did\":\"set_combat_mode\"," + json_str("mode", mode) + ","
+							   + json_str("who", person_name(list[i])) + "}";
+					}
+				}
+				return "{\"ok\":false,\"error\":\"'" + json_escape(one) + "' is not in your party\"}";
+			}
 			if (cav) {
 				cav->set_attack_mode(it->second, true);
 			}
@@ -3659,8 +3683,9 @@ namespace LLM_agent {
 			if (at_spot) {
 				spot = Tile_coord(static_cast<int>(on_tx), static_cast<int>(on_ty), at.tz);
 				spot.fixme();
-				if (spot.distance_2d(at) > 16) {
-					return "{\"ok\":false,\"error\":\"that spot is out of sight\"}";
+				if (spot.distance_2d(at) > 28) {
+					return "{\"ok\":false,\"error\":\"that spot is " + std::to_string(spot.distance_2d(at))
+						   + " tiles off: you can aim 28 tiles far at most\"}";
 				}
 				aim_name = "(" + std::to_string(on_tx) + "," + std::to_string(on_ty) + ")";
 			} else if (get_string(action_json, "on", on) && !on.empty()) {
@@ -3669,7 +3694,7 @@ namespace LLM_agent {
 					// Nearest person, beast or thing on screen by that name;
 					// people and beasts first.
 					Game_object_vector near_objs;
-					Game_object::find_nearby(near_objs, at, -1, 16, 128);
+					Game_object::find_nearby(near_objs, at, -1, 28, 128);
 					aim       = nullptr;
 					int nd    = 1 << 30;
 					for (Game_object* o : near_objs) {
@@ -3690,19 +3715,35 @@ namespace LLM_agent {
 					}
 					if (!aim) {
 						return "{\"ok\":false,\"error\":\"nobody and nothing called '" + json_escape(on)
-							   + "' in sight\"}";
+							   + "' within 28 tiles of you, as far as you can aim\"}";
 					}
 				}
 			} else if (spell_names[spell].aimed) {
 				return "{\"ok\":false,\"error\":\"" + std::string(spell_names[spell].name)
 					   + " must be aimed: say on whom or what (on), or where (on_tx, on_ty)\"}";
 			}
+			// Strike an enemy with a spell and it is a fight, as with "attack":
+			// otherwise the companions stand by and watch (seen live).
+			bool   joined = false;
+			Actor* foe    = !at_spot && aim != av && aim ? aim->as_actor() : nullptr;
+			if (spell_names[spell].aimed && foe && !foe->is_in_party()
+				&& (foe->get_effective_alignment() == Actor::evil
+					|| foe->get_effective_alignment() == Actor::chaotic
+					|| (foe->get_target() && foe->get_target()->as_actor()
+						&& (foe->get_target() == av || foe->get_target()->as_actor()->is_in_party())))) {
+				av->set_target(foe);
+				if (!gwin->in_combat()) {
+					ActionCombat(nullptr);
+					joined = true;
+				}
+			}
 			const int mana0 = av->get_property(Actor::mana);
 			book->do_spell(av, spell, true, false, at_spot ? nullptr : aim, at_spot ? &spot : nullptr);
 			return "{\"ok\":true,\"did\":\"cast\"," + json_str("spell", spell_names[spell].name) + ","
 				   + (spell_names[spell].aimed ? json_str("on", aim_name) + "," : std::string())
 				   + json_int("mana_used", mana0 - av->get_property(Actor::mana)) + ","
-				   + json_int("mana_left", av->get_property(Actor::mana)) + "}";
+				   + json_int("mana_left", av->get_property(Actor::mana)) + ","
+				   + json_bool("combat_mode_on", joined) + "}";
 		}
 
 		if (type == "search_walls") {
