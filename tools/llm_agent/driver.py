@@ -233,8 +233,10 @@ conversation ends.
   music_changed - music that began since your last turn: track number, its name if
               it has one, and where you stood.
   player    - you: tx, ty, tz, hp, max_hp, hp_pct, gold (the whole party's), food,
-              conditions (poisoned, asleep...), standing_on, worn, carrying, mana
-              and spells if you have a spellbook, stats.
+              conditions (poisoned, asleep...), standing_on, worn, carrying,
+              fights_with (the weapon: melee, ranged or thrown, its reach in tiles,
+              and what there is to shoot or throw), stats; with a spellbook mana
+              and spells: what each costs and how many the reagents are enough for.
   time_of_day, hour (0-23), is_night - the clock.
   in_combat - whether you are in combat mode.
   under_sail - where the ship you are sailing is.
@@ -255,8 +257,8 @@ conversation ends.
               "floor": "above yours" or "below yours", for who is on another.
               condition: sleeping, paralyzed, poisoned, charmed...; a sleeper
               cannot be talked to.
-  party     - your companions: health, food, hunger, how each fights if not as
-              usual, and whether they are with you.
+  party     - your companions: health, food, hunger, weapon (as fights_with), how
+              each fights if not "nearest", and whether they are with you.
   objects   - things: {name, tx, ty, tz, dir}. "body": a body that holds something;
               "searchable_container": a chest, desk, bag...; "contents": what was
               seen in it; "corpse_not_lootable": a body that holds nothing;
@@ -372,9 +374,13 @@ conversation ends.
   attack  - Attack a creature: {"name":"<creature>"}; none = the nearest hostile
             one. With "name", "tx" and "ty" of a THING (a locked chest, a door)
             you strike at that until it breaks, if it can.
-  set_combat_mode - How the whole party fights. params: {"mode":"nearest"|
-            "weakest"|"strongest"|"berserk"|"defend"|"flank"|"flee"|"protect"|
-            "random"|"manual"}; "who":"<name>" for one of you alone.
+  set_combat_mode - Whom the party goes for. params: {"mode": one of the below};
+            "who":"<name>" for one of you alone. nearest, weakest, strongest,
+            random; berserk = random or nearest, and never runs; flank = a foe
+            another of you is fighting; protect = who attacks the one under
+            protection ("protect":"<name>" puts one of you under it); defend = the nearest, or the weakest when below half
+            health; flee = runs away; manual = only what you attack yourself.
+            Each closes in to the reach of his weapon and strikes from there.
   cast    - Cast a spell from your spellbook. params: {"spell":"<name>"}, and for
             an aimed spell {"on":"<person, beast or thing in sight>"|"me"} or
             {"on_tx":N,"on_ty":N} for a spot.
@@ -1396,6 +1402,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             # spending a turn on the 'inventory' tool (a human always sees this).
             "worn": p.get("worn") or {},
             "carrying": _tally(p.get("carrying") or []),
+            **({"fights_with": _weapon(p["fights_with"])} if p.get("fights_with") else {}),
             **({"mana": p.get("mana"), "spells": _spell_list(p["spells"])} if p.get("spells") else {}),
             **({"stats": dict(p["stats"], note=(
                 "training_points are what a trainer spends (with his fee) to raise "
@@ -1481,8 +1488,10 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                + _tip(" - feed them: 'use' a food item with \"on\": their name")
                if _hunger_word(m.get("food")) else "")
             + (", asleep" if m.get("asleep") else "")
+            + (", under protection" if m.get("protected") else "")
             + (", DEAD" if m.get("dead") else "")
             + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
+            + (f", {_weapon(m['fights_with'])}" if m.get("fights_with") else "")
             + (f", fights: {m['fights']}" if m.get("fights") not in (None, "", "nearest") else "")
             + (", with you" if max(abs(m.get("dx", 0)), abs(m.get("dy", 0))) <= 12
                else f", NOT with you: {_compass(m.get('dx', 0), m.get('dy', 0))} tiles away")
@@ -1948,10 +1957,22 @@ def _hunger_word(food) -> str:
     return "STARVING" if food <= 0 else "VERY HUNGRY" if food <= 4 else "HUNGRY"
 
 
+def _weapon(w) -> str:
+    """What somebody fights with, in a few words: "bow (ranged 10; 12 arrows)"."""
+    if not isinstance(w, dict):
+        return ""
+    shots = w.get("shots")
+    return (f"{w.get('name')} ({w.get('kind')} {w.get('range')}"
+            + ("" if shots is None else "; " + (", ".join(f"{n} {k}" for k, n in shots.items())
+                                                or "nothing to shoot")) + ")")
+
+
 def _spell_list(spells: list) -> list:
     """The spells in the book, one line each: what it takes, and why not now."""
     return [f"{s['name']} ({s['mana']} mana"
-            + (f", {s['reagents']}" if s.get("reagents") else "") + ")"
+            + (f", {s['reagents']}: enough for {s.get('enough_for')}"
+               if s.get("reagents") and s.get("enough_for", -1) > 0
+               else f", {s['reagents']}" if s.get("reagents") else "") + ")"
             + (" - aimed" if s.get("aimed") else "")
             + (f" - CAN'T NOW: {s['cannot']}" if s.get("cannot") else "")
             for s in spells]

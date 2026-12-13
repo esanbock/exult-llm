@@ -66,6 +66,8 @@
 #include "ibuf8.h"
 #include "palette.h"
 #include "vgafile.h"
+#include "combat.h"
+#include "weaponinf.h"
 
 #include <SDL3/SDL.h>
 
@@ -1431,6 +1433,55 @@ namespace LLM_agent {
 		return list;
 	}
 
+	// How often a spell can still be cast with the reagents carried; -1 for one
+	// that takes none.
+	int reagents_for(Actor* av, Spellbook_object* book, int spell) {
+		int least = -1;
+		for (int r = 0; r < 8; r++) {
+			if ((book->get_reagents(spell) & (1 << r)) && !book->has_ring(av)) {
+				const int have = av->count_objects(842, c_any_qual, r);
+				least          = least < 0 ? have : std::min(least, have);
+			}
+		}
+		return least;
+	}
+
+	// What somebody fights with: the weapon, how it is used, how far it reaches,
+	// and what there is to shoot or throw.
+	std::string weapon_of(Actor* who) {
+		int                      points = 0;
+		int                      shape  = -1;
+		Game_object*             obj    = nullptr;
+		const Weapon_info* const winf   = who->get_weapon(points, shape, obj);
+		std::ostringstream       os;
+		os << "{" << json_str("name", winf && obj ? obj->get_name() : "bare hands") << ',';
+		const int uses = winf ? winf->get_uses() : static_cast<int>(Weapon_info::melee);
+		os << json_str("kind", uses == Weapon_info::ranged ? "ranged" : uses == Weapon_info::melee ? "melee" : "thrown")
+		   << ',' << json_int("range", who->get_effective_range(winf));
+		const int family = winf ? winf->get_ammo_consumed() : -1;
+		if (winf && (family >= 0 || uses == Weapon_info::poor_thrown || uses == Weapon_info::good_thrown)) {
+			std::map<std::string, int> shots;
+			Game_object_vector         things;
+			who->get_objects(things, c_any_shapenum, c_any_qual, c_any_framenum);
+			for (Game_object* o : things) {
+				if (o && (family >= 0 ? In_ammo_family(o->get_shapenum(), family) : o->get_shapenum() == shape)) {
+					const std::string full = o->get_name();    // "30 magic arrows"
+					const size_t      word = full.find_first_not_of("0123456789 ");
+					shots[word == std::string::npos ? full : full.substr(word)] += std::max(1, o->get_quantity());
+				}
+			}
+			os << ",\"shots\":{";
+			bool first = true;
+			for (const auto& [name, n] : shots) {
+				os << (first ? "\"" : ",\"") << json_escape(name) << "\":" << n;
+				first = false;
+			}
+			os << '}';
+		}
+		os << '}';
+		return os.str();
+	}
+
 	// Why a spell in the book can't be cast now; "" if it can.
 	std::string why_not_cast(Actor* av, Spellbook_object* book, int spell) {
 		const int circle = spell / 8;
@@ -1966,12 +2017,13 @@ namespace LLM_agent {
 					}
 					os << (first_spell ? "{" : ",{") << json_str("name", spell_names[sp].name) << ','
 					   << json_int("mana", sp / 8) << ',' << json_bool("aimed", spell_names[sp].aimed) << ','
-					   << json_str("reagents", reagents_of(book, sp)) << ','
+					   << json_str("reagents", reagents_of(book, sp)) << ',' << json_int("enough_for", reagents_for(av, book, sp)) << ','
 					   << json_str("cannot", why_not_cast(av, book, sp)) << '}';
 					first_spell = false;
 				}
 				os << ']';
 			}
+			os << ",\"fights_with\":" << weapon_of(av);
 			// The stats page a player opens before paying a trainer.
 			os << ",\"stats\":{"
 			   << json_int("strength", av->get_property(Actor::strength)) << ','
@@ -2129,7 +2181,8 @@ namespace LLM_agent {
 														   ? "fighting"
 														   : "doing something else")
 				   << ',' << json_int("schedule", m->get_schedule_type()) << ','
-				   << json_str("fights", attack_mode_name(m->get_attack_mode())) << ','
+				   << json_str("fights", attack_mode_name(m->get_attack_mode())) << ',' << json_bool("protected", m->is_combat_protected()) << ",\"fights_with\":" << weapon_of(m)
+				   << ','
 				   << json_bool("dead", m->is_dead()) << '}';
 			}
 		}
@@ -3256,6 +3309,31 @@ namespace LLM_agent {
 				{"protect", Actor::protect}, {"defend", Actor::defend},
 				{"flank", Actor::flank}, {"flee", Actor::flee},
 				{"random", Actor::random}, {"manual", Actor::manual}};
+			// The halo of the combat screen: the one whom "protect" is about.
+			string ward;
+			if (get_string(action_json, "protect", ward) && !ward.empty()) {
+				const std::string wlow = lower(ward);
+				Actor*            list[16];
+				const int         cnt   = gwin->get_party(list, 1);
+				Actor*            found = nullptr;
+				for (int i = 0; i < cnt && !found; i++) {
+					if (list[i] && (lower(person_name(list[i])).find(wlow) != std::string::npos
+						|| (i == 0 && (wlow == "me" || wlow == "avatar")))) {
+						found = list[i];
+					}
+				}
+				if (!found) {
+					return "{\"ok\":false,\"error\":\"'" + json_escape(ward) + "' is not in your party\"}";
+				}
+				for (int i = 0; i < cnt; i++) {
+					if (list[i]) {
+						list[i]->set_combat_protected(list[i] == found);
+					}
+				}
+				if (mode.empty()) {
+					return "{\"ok\":true,\"did\":\"set_combat_mode\"," + json_str("protect", person_name(found)) + "}";
+				}
+			}
 			auto it = modes.find(mode);
 			if (it == modes.end()) {
 				return "{\"ok\":false,\"error\":\"unknown combat mode\"}";
