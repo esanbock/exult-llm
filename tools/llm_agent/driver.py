@@ -772,6 +772,29 @@ def _tip(text: str) -> str:
     return text if _ADVICE else ""
 
 
+# Advice in the engine's own messages (llm/agent.cc): what follows the fact.
+_ENGINE_ADVICE = re.compile(
+    r"(?: Do NOT repeat this goto\. Instead:.*"
+    r"| Try a nearer point on the way .*"
+    r"| Try 'unlock' \(uses a key.*"
+    r"| Walk closer first: goto tile .*"
+    r"| goto tile \(.*?\) first, then use\."
+    r"| Find the right key \(on the ground.*"
+    r"| \(stand next to the well.*"
+    r"| - stand (?:right )?next to .*"
+    r"| A nearby owner/guard who saw it.*"
+    r"| If a nearby owner/guard witnessed it.*)$", re.S)
+
+
+def _plain_result(result):
+    """With advice off, keep the fact in the engine's message and drop the rest."""
+    if not _ADVICE and isinstance(result, dict):
+        for k in ("error", "warning"):
+            if isinstance(result.get(k), str):
+                result[k] = _ENGINE_ADVICE.sub("", result[k])
+    return result
+
+
 def get_effective_system_prompt() -> str:
     """SYSTEM_PROMPT with any live per-section overrides applied, then any
     operator guidance from prompt_extra.txt appended (both live)."""
@@ -5557,8 +5580,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 result = {"ok": False, "error": (
                     f"{tname or 'They'} didn't talk to you"
                     + (f" - they only said {_barks[0]}" if _barks else "")
-                    + ". They may be asleep, badly hurt or busy: try someone "
-                    "else, or come back later.")}
+                    + "." + _tip(" They may be asleep, badly hurt or busy: try someone "
+                                 "else, or come back later."))}
         # No conversation came of it: they are not "talked" to. (A talk that
         # was refused - "you can't see them from out here" - used to leave the
         # townsman marked as already spoken to.)
@@ -5679,6 +5702,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     action = dict(action, tx=_pt[0], ty=_pt[1])
                     result = _r2
                     break
+    result = _plain_result(result)
     _ok = result.get("ok") if isinstance(result, dict) else None
     # Canonical action type for the post-dispatch outcome tracking below. Assign
     # here so it's always bound regardless of which dispatch branch ran (a
@@ -5938,8 +5962,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             if _ok:
                 _kind = result.get("kind") if isinstance(result, dict) else None
                 if _kind == "door" and result.get("already_open"):
-                    outcome = (" -> that door was ALREADY open (nothing changed) - "
-                               "walk through it")
+                    outcome = (" -> that door was ALREADY open (nothing changed)"
+                               + _tip(" - walk through it"))
                 elif _kind == "door":
                     outcome = " -> opened the door"
                 else:
