@@ -528,7 +528,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             known landmarks.[[/tip]]
   examine - Look closely at ONE thing or person you can see: what it is, whether
             it can be opened, and what lies right around it. params:
-            {"name":"<thing>"}. Shown next turn as "examined". Works from a
+            {"name":"<thing>"}. Shown next turn as "examined", with a picture of
+            the screen if you can see images. Works from a
             distance - you don't need to walk up to it first.
   explore - Go into the nearest BUILDING you haven't entered yet (else the
             nearest unexplored ground) - how you search a town for a place
@@ -936,6 +937,49 @@ def _article(name: str) -> str:
     return f"{art} {name}"
 
 
+def _tile_groups(tiles) -> list:
+    """Split tiles into groups lying close together, the biggest first, each as
+    (how many, one far end, the other far end)."""
+    left = {tuple(s) for s in (tiles or []) if len(s) == 2}
+    groups = []
+    while left:
+        todo, grp = [left.pop()], []
+        while todo:
+            x, y = todo.pop()
+            grp.append((x, y))
+            near = {s for s in left if max(abs(s[0] - x), abs(s[1] - y)) <= 4}
+            left -= near
+            todo.extend(near)
+        a, b = max(((p, q) for p in grp for q in grp),
+                   key=lambda e: max(abs(e[0][0] - e[1][0]), abs(e[0][1] - e[1][1])))
+        groups.append((len(grp), *sorted((a, b), key=lambda p: (p[1], p[0]))))
+    return sorted(groups, key=lambda g: -g[0])
+
+
+def _blood_view(state: dict) -> str:
+    """Where the blood and the prints left in it are, in words: a person sees at
+    a glance how much there is and where a trail runs. "" if there is none."""
+    out = []
+    blood = _tile_groups(state.get("blood"))[:3]
+    if blood:
+        out.append("There is blood on the ground: " + "; ".join(
+            f"{n} patches between ({a[0]},{a[1]}) and ({b[0]},{b[1]})" if n > 1
+            else f"a patch at ({a[0]},{a[1]})" for n, a, b in blood) + ".")
+    doors = state.get("doors") or []
+    pp = state.get("player") or {}
+    for n, a, b in _tile_groups(state.get("bloody_footprints"))[:3]:
+        if n < 2:
+            continue
+        ends = []
+        for e in (a, b):
+            at_door = any(max(abs(pp.get("tx", 0) + d.get("dx", 99) - e[0]),
+                              abs(pp.get("ty", 0) + d.get("dy", 99) - e[1])) <= 3
+                          for d in doors)
+            ends.append(f"({e[0]},{e[1]})" + (" at a door" if at_door else ""))
+        out.append(f"Bloody footprints ({n}) run between {ends[0]} and {ends[1]}.")
+    return " ".join(out)
+
+
 def describe_room(state: dict, place: str = "") -> str:
     """Translate the visual environment into Zork-style prose, which LLMs read
     far more fluently than a flat coordinate table. Composes: where you are,
@@ -1027,10 +1071,15 @@ def describe_room(state: dict, place: str = "") -> str:
                 "curtain", "grass", "post", "pillar", "door")
     items = [o for o in objs if near(o, 8) and not o.get("owned")
              and not o.get("body") and not o.get("container")
+             and o.get("name") != "blood"    # told separately, all of it
              and o.get("name") and not any(s in o.get("name", "").lower() for s in _scenery)]
     for o in sorted(items, key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))[:3]:
         d = _dir_word(o.get("dx", 0), o.get("dy", 0))
         add_obj(f"{_article(o['name']).capitalize()} is to the {d}.")
+
+    blood = _blood_view(state)
+    if blood:
+        sentences.append(blood)
 
     # _dir_word() gives "right here" for your own tile; "to the right here"
     # reads like a direction.
@@ -3683,10 +3732,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             _imgs = _capture_screen(exult)
             if _imgs:
                 _why = session.pop("auto_shot_why", None)
+                _of = session.pop("shot_of", None)
                 _user += ("\n\nSCREENSHOT (attached image): the game screen right "
                           "now, " + (f"attached because {_why} - LOOK at it: where "
                                      "are the doors, stairs, streets and buildings?"
-                                     if _why else "as you asked") + ". Top-down view "
+                                     if _why else f"for your close look at the {_of}"
+                                     if _of else "as you asked") + ". Top-down view "
                           "at an angle, north up; you are the Avatar (blond hair, "
                           "red cape), usually near the middle.")
             else:
@@ -4142,6 +4193,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _nm = str(action.get("name") or action.get("target") or "").strip()
         _hand_examine(session, kb, _examine_view(state, _nm, exult), step)
         kb.record_action(f"examined {_nm}")
+        # A close look means seeing it. The text knew a "victim" lay there, not
+        # how the body had been left.
+        if session["examined"].get("found") and getattr(args, "vision", False):
+            session["want_screenshot"] = True
+            session["shot_of"] = session["examined"].get("name") or _nm
         if window.available:
             window.set_action(f"[examine] {_nm}")
         print(f"[{step:03d}] examine {_nm}: found={session['examined'].get('found')}")

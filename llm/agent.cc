@@ -32,6 +32,7 @@
 #include "actors.h"
 #include "schedule.h"
 #include "gameclk.h"
+#include "game.h"
 #include "gamewin.h"
 #include "ucmachine.h"
 #include "conversation.h"
@@ -1359,6 +1360,45 @@ namespace LLM_agent {
 			}
 		}
 		os << ']';
+
+		// Every patch of blood in sight, and the footprints left in it. The
+		// object list shows one "blood" however much there is, and the prints
+		// not at all: they are frames of the blood shape that have no name.
+		if (av) {
+			const Tile_coord   at = av->get_tile();
+			Game_object_vector around;
+			Game_object::find_nearby(around, at, -1, 20, 128);
+			constexpr int                 blood_shape = 912;    // BG
+			std::set<std::pair<int, int>> spots;
+			std::set<std::pair<int, int>> prints;
+			for (Game_object* obj : around) {
+				if (!obj || obj->as_actor()) {
+					continue;
+				}
+				const Tile_coord ot = obj->get_tile();
+				if (ot.tz / 5 != at.tz / 5) {
+					continue;
+				}
+				const std::string nm = obj->get_name();
+				if (nm == "blood" && spots.size() < 120) {
+					spots.emplace(ot.tx, ot.ty);
+				} else if (GAME_BG && nm.empty() && obj->get_shapenum() == blood_shape
+						   && prints.size() < 120) {
+					prints.emplace(ot.tx, ot.ty);
+				}
+			}
+			const auto list = [&os](const char* key, const std::set<std::pair<int, int>>& tiles) {
+				os << ",\"" << key << "\":[";
+				bool first = true;
+				for (const auto& [bx, by] : tiles) {
+					os << (first ? "[" : ",[") << bx << ',' << by << ']';
+					first = false;
+				}
+				os << ']';
+			};
+			list("blood", spots);
+			list("bloody_footprints", prints);
+		}
 
 		// Top-down ASCII map grid centered on the avatar. Match the HUMAN-
 		// VISIBLE tile window so we show no more than a player sees: Exult
