@@ -4456,6 +4456,15 @@ namespace LLM_agent {
 			const Tile_coord at = av->get_tile();
 			Game_object_vector objs;
 			Game_object::find_nearby(objs, at, -1, 4, 128);
+			// The one at the tile given, where there are several: each stone of a
+			// wall, say. (With "on", the tile is that of the other thing.)
+			long   use_tx = at.tx;
+			long   use_ty = at.ty;
+			string on_what;
+			if (!get_string(action_json, "on", on_what) || on_what.empty()) {
+				get_int(action_json, "tx", use_tx);
+				get_int(action_json, "ty", use_ty);
+			}
 			Game_object* best = nullptr;
 			int          best_d = 1 << 30;
 			for (Game_object* obj : objs) {
@@ -4474,7 +4483,7 @@ namespace LLM_agent {
 					}
 				}
 				const Tile_coord ot = obj->get_tile();
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				const int d = std::abs(ot.tx - static_cast<int>(use_tx)) + std::abs(ot.ty - static_cast<int>(use_ty));
 				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best = obj;
