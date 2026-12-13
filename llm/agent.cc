@@ -3074,7 +3074,12 @@ namespace LLM_agent {
 					continue;
 				}
 				const Tile_coord ot = obj->get_tile();
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				// The one asked for, if a tile was given, else the nearest.
+				long want_tx = at.tx, want_ty = at.ty;
+				get_int(action_json, "tx", want_tx);
+				get_int(action_json, "ty", want_ty);
+				const int d = std::abs(ot.tx - static_cast<int>(want_tx))
+							  + std::abs(ot.ty - static_cast<int>(want_ty));
 				if (d < best_d) {
 					best_d = d;
 					locked = obj;
@@ -3106,7 +3111,10 @@ namespace LLM_agent {
 					}
 				}
 			}
-			return "{\"ok\":false,\"error\":\"you have no key that fits this lock. "
+			const Tile_coord lt = locked->get_tile();
+			return "{\"ok\":false,\"error\":\"none of your keys fits the "
+				   + json_escape(locked->get_name()) + " at (" + std::to_string(lt.tx) + ","
+				   + std::to_string(lt.ty) + "). "
 				   "Find the right key (on the ground, a body, or another "
 				   "container - often near who/what it belongs to) and pick it "
 				   "up, then try unlock again.\"}";

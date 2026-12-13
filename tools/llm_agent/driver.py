@@ -2191,8 +2191,8 @@ def _explain_open_failure(state: dict, action: dict) -> str:
         return ""
     for o in (state.get("objects") or []):
         on = (o.get("name") or "").lower()
-        if not on or not (nm in on or on in nm):
-            continue
+        if not on or not (nm in on or on in nm) or "door" in on:
+            continue        # (doors, which do open, are looked at below)
         dist = max(abs(o.get("dx", 0)), abs(o.get("dy", 0)))
         pp = state.get("player") or {}
         where = f"({pp.get('tx', 0) + o.get('dx', 0)},{pp.get('ty', 0) + o.get('dy', 0)})"

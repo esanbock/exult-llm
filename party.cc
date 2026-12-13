@@ -289,6 +289,13 @@ void Party_manager::get_followers(int dir    // Direction (0-7) Avatar just step
 		if (sched != Schedule::combat && sched != Schedule::wait &&
 			// Loiter added for SI.
 			sched != Schedule::loiter && !npc->in_queue()) {    // Already walking?
+			// Left behind (behind a door, a wall corner) on a long walk along a
+			// path? Stepping never gets them past it, and Actor::follow() only
+			// helps once the Avatar stops: have them catch up from off screen.
+			Actor* av = gwin->get_main_actor();
+			if (npc->distance(av) > gwin->get_win_tile_rect().w * 3 / 4 && npc->approach_another(av)) {
+				continue;
+			}
 			valid[validcnt++] = npc;
 		}
 	}
