@@ -31,7 +31,7 @@ PENDING = os.path.join(DIR, "pending.json")
 
 # Shown in full by default; the rest is summarised (ask with --keys/--full).
 _SHOW = ("room_description", "you_appear_to_be_in", "nearby", "party", "objects",
-         "doors", "npc_text", "answers", "ambient_speech", "alert",
+         "doors", "npc_text", "parting_words", "answers", "ambient_speech", "alert",
          "NO_PROGRESS_WARNING", "HUNGER_WARNING", "story_so_far_update_due",
          "you_are_in_or_at", "people_here",
          "look_description", "examined", "local_map", "area_map", "recalled",

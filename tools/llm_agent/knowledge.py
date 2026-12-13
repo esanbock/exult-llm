@@ -1247,7 +1247,9 @@ class KnowledgeBase:
             if talk:
                 who["told_me"] = talk[-40:]
             out["person"] = who
-        pat = re.compile(r"\b" + re.escape(low) + r"(?:s|'s)?\b", re.I)
+        # "jewel" is also in "jeweller" and "jewelry"; "ink" is not in "inkling".
+        pat = re.compile(r"\b" + re.escape(low) + (r"" if len(low) >= 4 and name is None
+                                                    else r"(?:s|'s)?\b"), re.I)
         notes = []
         for r in self.topics.values():
             hit = pat.search(r.get("name", ""))
@@ -2021,7 +2023,7 @@ class KnowledgeBase:
                     near.setdefault(i, set()).add(j)
                     near.setdefault(j, set()).add(i)
         # Off the trail counts double: that ground is not known to be open.
-        heap = [(2 * d(a, n), k, None) for k, n in enumerate(nodes) if d(a, n) <= reach]
+        heap = [(2 * d(a, n), k, -1) for k, n in enumerate(nodes) if d(a, n) <= reach]
         heapq.heapify(heap)
         came: dict = {}
         best, end = None, None
@@ -2040,7 +2042,7 @@ class KnowledgeBase:
                 if m not in came:
                     heapq.heappush(heap, (cost + d(nodes[k], nodes[m]), m, k))
         path = []
-        while end is not None:
+        while end is not None and end >= 0:
             path.append(list(nodes[end]))
             end = came[end]
         return path[::-1]
@@ -2189,48 +2191,63 @@ class KnowledgeBase:
         return out[:limit]
 
     def render_area_map(self, here_tx: int, here_ty: int, region: str = "world",
-                        radius_cells: int = 12, cell_override: int = 0) -> str:
-        """Town-scale ASCII overview centered on the avatar: '.' explored cell,
-        ' ' unexplored, '@' you, and MNEMONIC 2-letter tags for known landmarks
-        (legend below). Finer cells (default via cell_override) show more detail;
-        complements the structured navigation_summary and the fine screen grid."""
-        cell = cell_override or self.MAP_CELL
-        hcx, hcy = here_tx // cell, here_ty // cell
-        visited = set(self.visited_cells.get(region, []))
-        # MNEMONIC tags: first 2 letters of the name (e.g. 'St' stables, 'Fo'
-        # fortress, 'Ma' mayor) - far clearer than arbitrary single letters.
-        overlay = {}
-        legend = []
-        used = set()
-        for r in self.places.values():
-            nm = r.get("name", "")
-            pcx, pcy = r.get("tx", 0) // cell, r.get("ty", 0) // cell
-            base = "".join(c for c in nm if c.isalnum())[:2].title() or "*"
-            tag = base
-            _n = 1
-            while tag in used:
-                _n += 1
-                tag = f"{base[0]}{_n}"
-            used.add(tag)
-            overlay[(pcx, pcy)] = tag
-            legend.append(f"{tag}={nm}")
-        rows = []
-        for cy in range(hcy - radius_cells, hcy + radius_cells + 1):
-            line = []
-            for cx in range(hcx - radius_cells, hcx + radius_cells + 1):
-                if cx == hcx and cy == hcy:
-                    line.append(" @")
-                elif (cx, cy) in overlay:
-                    line.append(overlay[(cx, cy)][:2].rjust(2))
-                elif f"{cx},{cy}" in visited:
-                    line.append(" .")
-                else:
-                    line.append("  ")
-            rows.append("".join(line))
-        grid = "\n".join(rows)
-        return (f"AREA MAP (each cell ~{cell} tiles; @ = you at ({here_tx},{here_ty}); "
-                f"'.' = explored, blank = unexplored; 2-letter tags = landmarks):\n{grid}\n"
-                + ("landmarks: " + "  ".join(legend) if legend else ""))
+                        across: int = 61, down: int = 41) -> str:
+        """The country around the avatar, from memory: where he has walked, what
+        was in view from there, the buildings found, and what was never seen."""
+        c = self.MAP_CELL
+        walked: set = set()
+        for k in self.visited_cells.get(region, []):
+            try:
+                x, y = k.split(",")
+                walked.add((int(x), int(y)))
+            except ValueError:
+                continue
+        # The ways between, too: a turn is only its end point.
+        nodes, edges = self.trail.get("nodes", []), self.trail.get("edges", [])
+        for e in edges if region == "world" else []:
+            if max(e[0], e[1]) >= len(nodes):
+                continue
+            (x0, y0), (x1, y1) = nodes[e[0]][:2], nodes[e[1]][:2]
+            n = max(abs(x1 - x0), abs(y1 - y0)) // c + 1
+            for t in range(n + 1):
+                walked.add(((x0 + (x1 - x0) * t // n) // c, (y0 + (y1 - y0) * t // n) // c))
+        # The game view reaches 32 tiles to each side and 24 up and down.
+        seen = {(x + i, y + j) for x, y in walked for i in range(-4, 5) for j in range(-3, 4)}
+        left, top = here_tx // c - across // 2, here_ty // c - down // 2
+        grid = [["." if (left + i, top + j) in seen else " " for i in range(across)]
+                for j in range(down)]
+
+        def put(x, y, ch):
+            if 0 <= x - left < across and 0 <= y - top < down:
+                grid[y - top][x - left] = ch
+                return True
+            return False
+        for x, y in walked:
+            put(x, y, "+")
+        named = []
+        for r in self.buildings.values() if region == "world" else []:
+            if self.is_not_a_building(r):
+                continue
+            inside = False
+            for x in range(r["x0"] // c, r["x1"] // c + 1):
+                for y in range(r["y0"] // c, r["y1"] // c + 1):
+                    inside = put(x, y, "#" if r.get("visited") else "?") or inside
+            if inside and (r.get("sign") or not r.get("visited")):
+                named.append(f"{r['id']} {r.get('sign') or r.get('looks_like') or 'building'}"
+                             f" ({(r['x0'] + r['x1']) // 2},{(r['y0'] + r['y1']) // 2})"
+                             + ("" if r.get("visited") else " not entered"))
+        towns = [r for r in self.places.values() if r.get("kind") == "town"]
+        for r in towns:
+            if put(r["tx"] // c, r["ty"] // c, "T"):
+                named.insert(0, f"T {r['name']} ({r['tx']},{r['ty']})")
+        put(here_tx // c, here_ty // c, "@")
+        head = " " * 6 + "".join(f"{(left + i) * c:<10}" for i in range(0, across, 10))
+        rows = [f"{(top + j) * c:>5} " + "".join(g).rstrip() for j, g in enumerate(grid)]
+        return (f"MAP, north up, {c} tiles to a character; tx along the top, ty down the side.\n"
+                "@ you, + walked, . seen in passing, # building you have been in, "
+                "? building not entered, T town, blank = NEVER SEEN.\n"
+                + head + "\n" + "\n".join(rows)
+                + ("\n" + "; ".join(named[:40]) if named else ""))
 
     # ----- automatic knowledge capture -----------------------------------
     # Phrases that suggest an NPC is giving a task/lead worth remembering as a

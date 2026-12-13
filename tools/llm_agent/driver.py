@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import math
 import os
 import re
 import signal
@@ -33,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 from exult_client import ExultClient
 from ollama_client import OllamaClient
@@ -480,8 +482,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             on, "from":"<companion>" = something of theirs.
   look    - Detailed description of your surroundings (people, ground items,
             doors, terrain). params: none.[[tip]] Use on entering a new area.[[/tip]]
-  map     - Town-scale overview: your position, explored area (fog-of-war), and
-            labeled landmarks. params: none.[[tip]] Orient toward unexplored areas or
+  map     - The country around you as you remember it: where you have walked, what
+            you saw in passing, buildings (entered or not), and what you have
+            NEVER SEEN. params: none.[[tip]] Orient toward unexplored areas or
             known landmarks.[[/tip]]
   examine - Look closely at ONE thing or person you can see: what it is, whether
             it can be opened, and what lies right around it. params:
@@ -1248,7 +1251,7 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
             a["said"] = str(a.get("said") or "").strip(" @")   # the game's quote marks
             if abs(dx) > _SCREEN_X or abs(dy) > _SCREEN_Y:
                 continue
-            a["from"] = _compass(dx, dy) + " tiles away"
+            a["from"] = (_compass(dx, dy) + " tiles away" if dx or dy else "yourself")
         same = next((h for h in heard if (h.get("who"), h.get("said"))
                      == (a.get("who"), a.get("said"))), None)
         if same is None:
@@ -4252,8 +4255,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _pp = state.get("player") or {}
         session["area_map"] = kb.render_area_map(
             _pp.get("tx", 0), _pp.get("ty", 0),
-            region=str(state.get("map_num", "world")),
-            radius_cells=16, cell_override=4)   # finer detail; we have context room
+            region=str(state.get("map_num", "world")))
         kb.record_action("checked the area map")
         if window.available:
             window.set_action("[map] reviewed the area map")
@@ -6600,84 +6602,105 @@ _FOOD_WORDS = ("beef", "mutton", "ham", "bread", "apple", "cheese", "fish", "mea
 
 def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
                     session: dict, step: int) -> dict:
-    """Walk to a far-off tile by the points of ways walked before. Stops when
-    somebody speaks to us, someone hostile comes near or we get hurt, as a
+    """Walk to a tile too far off to plan in one go: by the points of ways
+    walked before, or where there are none, towards it stretch by stretch. Stops
+    when somebody speaks to us, someone hostile comes near or we get hurt, as a
     player would. Returns the result to report for the goto."""
-    import time as _t
     pp = state.get("player") or {}
     here = (pp.get("tx"), pp.get("ty"))
     if here[0] is None:
         return result
-    route = kb.find_route(here, goal)
-    if not route:
-        return result
 
     def far(a, b):
         return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+    w = {"at": here, "from": here, "stop": ""}
     hp = pp.get("hp") or 0
-    print(f"[{step:03d}] following the trail to {goal}: {len(route)} points")
-    stop, at = "", here
-    k, misses = 0, 0
-    _end = _t.time() + 420
-    while k < len(route) and not stop:
-        # Head for the furthest point that can be planned from here.
-        ahead = [k]
-        while ahead[-1] + 1 < len(route) and far(route[ahead[-1] + 1], at) <= 60:
-            ahead.append(ahead[-1] + 1)
-        hop = None
-        for i in reversed(ahead[-4:]):
-            try:
-                r = exult.act({"type": "goto", "tx": route[i][0], "ty": route[i][1]})
-            except Exception:
-                return {"ok": False, "error": "the walk was interrupted"}
-            if isinstance(r, dict) and r.get("ok"):
-                hop = i
-                break
-        if hop is None:
-            stop = "found no way on from there"
-            break
+    _end = time.time() + 420
+
+    def plan(pt) -> bool:
+        r = exult.act({"type": "goto", "tx": pt[0], "ty": pt[1]})
+        return isinstance(r, dict) and bool(r.get("ok"))
+
+    def walk(pt) -> bool:
+        """Follow the walk under way to pt; True when we came close to it."""
         last, still = None, 0
         while True:
-            _t.sleep(0.25)
-            try:
-                st = exult.observe()
-            except Exception:
-                break
+            time.sleep(0.25)
+            st = exult.observe()
             q = st.get("player") or {}
-            at = (q.get("tx"), q.get("ty"))
+            w["at"] = at = (q.get("tx"), q.get("ty"))
             still = still + 1 if at == last and not st.get("moving") else 0
             last = at
             foe = next((n.get("name") for n in st.get("nearby") or [] if n.get("hostile")
                         and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14), None)
             if st.get("conversation_in_progress"):
-                stop = "someone spoke to you"
+                w["stop"] = "someone spoke to you"
             elif foe:
-                stop = f"a hostile {foe} is near"
+                w["stop"] = f"a hostile {foe} is near"
             elif (q.get("hp") or 0) < hp - 1:
-                stop = "you were hurt"
-            elif _t.time() > _end:
-                stop = "it is a long way"
-            if stop or still >= 4 or far(at, route[hop]) <= 2:
+                w["stop"] = "you were hurt"
+            elif time.time() > _end:
+                w["stop"] = "it is a long way"
+            if w["stop"] or still >= 4 or far(at, pt) <= 2:
                 break
-        if far(at, route[hop]) <= 6:
-            kb.record_trail(here, at)
-            here, k, misses = at, hop + 1, 0
-        elif not stop:
-            misses += 1
-            if misses >= 3:
-                stop = "could not get any further"
+        if far(w["at"], pt) <= 6:
+            kb.record_trail(w["from"], w["at"])
+            w["from"] = w["at"]
+            return True
+        return False
+
+    route = kb.find_route(here, goal)
+    if route:
+        print(f"[{step:03d}] following the trail to {goal}: {len(route)} points")
+        k, misses = 0, 0
+        while k < len(route) and not w["stop"]:
+            # Head for the furthest point that can be planned from here.
+            ahead = [k]
+            while ahead[-1] + 1 < len(route) and far(route[ahead[-1] + 1], w["at"]) <= 60:
+                ahead.append(ahead[-1] + 1)
+            hop = next((i for i in reversed(ahead[-4:]) if plan(route[i])), None)
+            if hop is None:
+                w["stop"] = "found no way on from there"
+            elif walk(route[hop]):
+                k, misses = hop + 1, 0
+            else:
+                misses += 1
+                if misses >= 3 and not w["stop"]:
+                    w["stop"] = "could not get any further"
+    else:
+        # New country: the stretch that gets us furthest on, nearest to the
+        # straight line first, bending round what is in the way.
+        print(f"[{step:03d}] no known way to {goal}: heading towards it")
+        nearest, tried = far(here, goal), set()
+        while not w["stop"] and far(w["at"], goal) > 45:
+            x, y = w["at"]
+            ang = math.atan2(goal[1] - y, goal[0] - x)
+            pts = [(int(x + d * math.cos(ang + math.radians(a))),
+                    int(y + d * math.sin(ang + math.radians(a))))
+                   for a in (0, 25, -25, 50, -50, 75, -75) for d in (48, 32, 18)]
+            pts = [q for q in pts if (q[0] // 6, q[1] // 6) not in tried]
+            pt = next((q for q in pts if plan(q)), None)
+            if pt is None:
+                w["stop"] = "found no way on from there"
+                break
+            tried.add((pt[0] // 6, pt[1] // 6))
+            walk(pt)
+            if far(w["at"], goal) < nearest - 4:
+                nearest, tried = far(w["at"], goal), set()
+            elif len(tried) >= 8 and not w["stop"]:
+                w["stop"] = "could not get any further"
+    at = w["at"]
     session["trail_at"] = at
-    if stop:
-        exult.act({"type": "stop"})
-        session["last_bump"] = (f"You walked along a way you know towards ({goal[0]},{goal[1]}) "
-                                f"and stopped at ({at[0]},{at[1]}), {far(at, goal)} tiles short: {stop}.")
-        return {"ok": True, "did": "goto", "tx": at[0], "ty": at[1]}
-    r = exult.act({"type": "goto", "tx": goal[0], "ty": goal[1]})
-    if isinstance(r, dict) and r.get("ok"):
-        return r
-    session["last_bump"] = (f"You walked along a way you know to ({at[0]},{at[1]}), "
-                            f"{far(at, goal)} tiles from ({goal[0]},{goal[1]}); from there "
-                            "no way on was found.")
+    if not w["stop"]:
+        r = exult.act({"type": "goto", "tx": goal[0], "ty": goal[1]})
+        if isinstance(r, dict) and r.get("ok"):
+            return r
+        w["stop"] = "found no way for the last stretch"
+    exult.act({"type": "stop"})
+    if at == here:
+        return result
+    session["last_bump"] = (f"You walked towards ({goal[0]},{goal[1]}) and stopped at "
+                            f"({at[0]},{at[1]}), {far(at, goal)} tiles short: {w['stop']}.")
     return {"ok": True, "did": "goto", "tx": at[0], "ty": at[1]}
 
 
@@ -6875,6 +6898,7 @@ def run_loop(args, window: "ThoughtsWindow", ollama, exult_proc=None) -> None:
                     time.sleep(args.delay)
             except Exception as e:  # any other per-turn error: log and continue
                 print(f"[{step:03d}] turn error: {type(e).__name__}: {e}")
+                traceback.print_exc()
                 time.sleep(args.delay)
     finally:
         if args.memory_file:
