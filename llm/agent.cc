@@ -2027,7 +2027,19 @@ namespace LLM_agent {
 					}
 					if (!pfirst) { inv << ','; }
 					pfirst = false;
-					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"carried\":[";
+					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"worn\":{";
+					bool pwfirst = true;
+					for (const auto& s : slots) {
+						Game_object* it = s.slot != backpack ? pm->get_readied(s.slot) : nullptr;
+						if (it && !it->get_name().empty()) {
+							if (!pwfirst) {
+								inv << ',';
+							}
+							pwfirst = false;
+							inv << '"' << s.name << "\":\"" << json_escape(it->get_name()) << '"';
+						}
+					}
+					inv << "},\"carried\":[";
 					Container_game_object* ppack = pm->get_readied(backpack)
 							? pm->get_readied(backpack)->as_container() : nullptr;
 					bool mfirst = true; int mcount = 0;

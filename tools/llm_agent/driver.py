@@ -293,7 +293,7 @@ FOOD & HEALTH: two separate meters. FOOD (hunger) ticks down as time passes; at
   when hurt.[[tip]] Get more food/gear by BUYING from vendors (talk + trade gold) or
   LOOTING defeated enemies (attack -> open body -> take), or finding it in
   buildings. Manage the WHOLE party -[[/tip]] companions get hungry too; "give" food/
-  gear to a member; "inventory" shows what each carries.
+  gear to a member; "inventory" shows what each wears and carries.
 
 COMBAT & LEVELS: fight with "attack" (a foe) or toggle "combat" mode;
   "set_combat_mode" picks tactics (flee/defend/berserk...). Winning fights grants
@@ -514,7 +514,7 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             to a hungry Iolo). params: {"item":"<item>","to":"<name>"} ("to"
             optional=nearest). Stand next to them. Distinct from "drop".
   inventory - Report YOUR worn/carried items AND a "party" list of what each
-            companion carries (so you can balance food/gear across the party).
+            companion wears, wields and carries (so you can balance food/gear across the party).
             params: none. (Your own worn/carrying is also shown each turn.)
   annotate - Synonym for "map" (above): index the current spot (or given
             {tx,ty}) under a {"label"/"name"} so you can "goto"/"recall" it.
