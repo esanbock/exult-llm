@@ -76,6 +76,20 @@ static string person_name(const Game_object* who) {
 	return name;
 }
 
+// Would walking here poison him? (Swamp, unless he is dressed for it.)
+static bool poisons_at(Actor* who, const Tile_coord& t) {
+	if (t.tz != 0) {
+		return false;
+	}
+	Game_window* gwin = Game_window::get_instance();
+	bool         water;
+	bool         poison;
+	Actor::get_tile_info(
+			who, gwin, gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk),
+			t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, water, poison);
+	return poison;
+}
+
 // Start the Avatar walking a path AND have the party come along. A mouse-driven
 // walk sets this on the action (Game_window::start_actor); walk_path_to_tile
 // alone does not, so the companions stood where they were while the agent
@@ -444,16 +458,9 @@ namespace {
 						if (rows[gy][gx] != '.') {
 							continue;
 						}
-						const int        wx = (at.tx + (gx - cxg) + c_num_tiles) % c_num_tiles;
-						const int        wy = (at.ty + (gy - cyg) + c_num_tiles) % c_num_tiles;
-						Map_chunk* const pc = gwin->get_map()->get_chunk(
-								wx / c_tiles_per_chunk, wy / c_tiles_per_chunk);
-						bool water  = false;
-						bool poison = false;
-						Actor::get_tile_info(
-								av, gwin, pc, wx % c_tiles_per_chunk, wy % c_tiles_per_chunk,
-								water, poison);
-						if (poison) {
+						const int wx = (at.tx + (gx - cxg) + c_num_tiles) % c_num_tiles;
+						const int wy = (at.ty + (gy - cyg) + c_num_tiles) % c_num_tiles;
+						if (poisons_at(av, Tile_coord(wx, wy, 0))) {
 							rows[gy][gx] = '%';
 						}
 					}
@@ -2918,6 +2925,10 @@ namespace LLM_agent {
 								(wx + o[0] + c_num_tiles) % c_num_tiles,
 								(wy + o[1] + c_num_tiles) % c_num_tiles, at.tz);
 						if (wp.tx == at.tx && wp.ty == at.ty) {
+							continue;
+						}
+						// Our pick, not his: never stop him in a swamp.
+						if (poisons_at(av, wp)) {
 							continue;
 						}
 						if (agent_walk_to(av, wp, static_cast<int>(speed))) {
