@@ -2970,6 +2970,7 @@ namespace LLM_agent {
 				}
 			}
 			Game_object* found = nullptr;
+			std::string  worn_by;    // Someone else has it on: not ours to strip.
 			for (Container_game_object* root : roots) {
 				std::vector<Container_game_object*> stk{root};
 				while (!stk.empty() && !found) {
@@ -2979,6 +2980,11 @@ namespace LLM_agent {
 					Game_object* inner;
 					while ((inner = it.get_next()) != nullptr) {
 						if (matches(inner)) {
+							Actor* const wearer = c->as_actor();
+							if (wearer && wearer != av && wearer->find_readied(inner) >= 0) {
+								worn_by = wearer == leader ? "you" : person_name(wearer);
+								continue;
+							}
 							found = inner;
 							break;
 						}
@@ -2992,7 +2998,11 @@ namespace LLM_agent {
 				}
 			}
 			if (!found) {
-				return "{\"ok\":false,\"error\":\"item not found to equip\"}";
+				return "{\"ok\":false,\"error\":\""
+					   + (worn_by.empty() ? std::string("item not found to equip")
+										  : "the only '" + json_escape(want) + "' within reach is worn by " + json_escape(worn_by)
+													+ " - unequip it first")
+					   + "\"}";
 			}
 			const std::string nm = found->get_name();
 			// Detach and ready it. Try each real equip slot; add_readied()
