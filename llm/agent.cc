@@ -72,6 +72,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <map>
 #include <queue>
 #include <sstream>
@@ -379,7 +381,7 @@ namespace {
 		// climbing stairs, walking elevated walkways, and refusing side
 		// approaches. A tile is '.' (walkable) iff the BFS can stand on it.
 		const int move_flags = av->get_type_flags();
-		const int av_h       = std::max(1, av->get_info().get_3d_height());
+		const int av_h       = std::max<int>(1, av->get_info().get_3d_height());
 		// A 2D map shows ONE z-slice: the band the avatar's body occupies. An
 		// object is part of that slice iff its vertical span overlaps it - so
 		// the wall you stand ON (top == your feet) and the ground below are
@@ -639,6 +641,499 @@ namespace {
 			out += rows[i];
 		}
 		return out;
+	}
+
+	// ------------------------------------------------------------------
+	//  Maps for the agent: what stands where, and what can be walked to.
+	// ------------------------------------------------------------------
+
+	// What a thing in the way is, as a letter of the map; 0 for nothing much.
+	char obstacle_kind(const std::string& low, const Shape_info& info) {
+		const auto has = [&low](const char* w) {
+			return low.find(w) != std::string::npos;
+		};
+		if (has("mountain") || has("cavern") || has("outcropping") || has("boulder") || has("large rock")
+			|| low == "rock") {
+			return '^';
+		}
+		if (has("tree") || has("bush") || has("cactus")) {
+			return 'T';
+		}
+		if (info.is_water()) {
+			return '~';
+		}
+		if (has("fence") || has("rail")) {
+			return '=';
+		}
+		if (info.get_shape_class() == Shape_info::building || has("wall") || has("window")
+			|| has("fortress") || has("castle")) {
+			return 'W';
+		}
+		return info.is_solid() ? 'o' : 0;
+	}
+
+	std::string lower_name(const Game_object* obj) {
+		std::string low = obj->get_name();
+		std::transform(low.begin(), low.end(), low.begin(), ::tolower);
+		return low;
+	}
+
+	bool leads_up_or_down(const std::string& low) {
+		return low.find("stair") != std::string::npos || low.find("ladder") != std::string::npos
+			   || low.find("trapdoor") != std::string::npos;
+	}
+
+	// A floor is 5 high; what stands on a table is on the same floor.
+	int floor_of(int tz) {
+		return tz >= 0 ? tz / 5 : -((-tz + 4) / 5);
+	}
+
+	// A step, whoever may be standing there: people move.
+	bool can_step(Actor* av, const Tile_coord& from, Tile_coord& to, int move_flags) {
+		Tile_coord       f = from;
+		const Tile_coord t = to;
+		if (!av->is_blocked(to, &f, move_flags)) {
+			return true;
+		}
+		Game_object* const in_way = Game_object::find_blocking(t);
+		if (!in_way || !in_way->as_actor()) {
+			return false;
+		}
+		to = t;
+		return true;
+	}
+
+	const int step_x[8] = {0, 1, 0, -1, 1, 1, -1, -1};
+	const int step_y[8] = {-1, 0, 1, 0, -1, 1, 1, -1};
+
+	// The tiles in view: for each what is there, and whether one can walk to it
+	// without leaving the view; the stairs, and where the view can be left.
+	std::string survey_view(Actor* av, int rx, int ry) {
+		Game_window* const gwin  = Game_window::get_instance();
+		const Tile_coord   at    = av->get_tile();
+		const int          w     = 2 * rx + 1;
+		const int          h     = 2 * ry + 1;
+		const int          flags = av->get_type_flags();
+		const int          tall  = std::max<int>(1, av->get_info().get_3d_height());
+		const int          here  = floor_of(at.tz);
+		const auto         tile  = [&](int gx, int gy, int tz) {
+            return Tile_coord(
+                    (at.tx + gx - rx + c_num_tiles) % c_num_tiles, (at.ty + gy - ry + c_num_tiles) % c_num_tiles, tz);
+		};
+		const auto cell = [&](int tx, int ty, int& gx, int& gy) {
+			gx = Tile_coord::delta(at.tx, tx) + rx;
+			gy = Tile_coord::delta(at.ty, ty) + ry;
+			return gx >= 0 && gx < w && gy >= 0 && gy < h;
+		};
+		// Everywhere one can walk to, on any floor.
+		std::vector<std::set<int>>           stood(w * h);
+		std::deque<std::pair<int, int>>      queue;    // Cell, height.
+		stood[ry * w + rx].insert(at.tz);
+		queue.emplace_back(ry * w + rx, at.tz);
+		while (!queue.empty()) {
+			const auto [c, tz] = queue.front();
+			queue.pop_front();
+			for (int d = 0; d < 8; ++d) {
+				const int gx = c % w + step_x[d];
+				const int gy = c / w + step_y[d];
+				if (gx < 0 || gx >= w || gy < 0 || gy >= h) {
+					continue;
+				}
+				Tile_coord to = tile(gx, gy, tz);
+				if (can_step(av, tile(c % w, c / w, tz), to, flags) && stood[gy * w + gx].insert(to.tz).second) {
+					queue.emplace_back(gy * w + gx, to.tz);
+				}
+			}
+		}
+		// What stands at our height.
+		std::vector<std::string> rows(h, std::string(w, ' '));
+		Game_object_vector       objs;
+		Game_object::find_nearby(objs, at, -1, std::max(rx, ry) + 8, 128);
+		std::map<std::string, int>              solid;    // What the 'o' are, in tiles.
+		std::ostringstream                      stairs;
+		std::set<std::pair<int, int>>           told;
+		for (Game_object* obj : objs) {
+			if (!obj || obj->as_actor()) {
+				continue;
+			}
+			const Shape_info& info = obj->get_info();
+			const Tile_coord  ot   = obj->get_tile();
+			const std::string low  = lower_name(obj);
+			const int         fr   = obj->get_framenum();
+			const int         xt   = std::max<int>(1, info.get_3d_xtiles(fr));
+			const int         yt   = std::max<int>(1, info.get_3d_ytiles(fr));
+			const int         zt   = info.get_3d_height();
+			int               gx;
+			int               gy;
+			if (leads_up_or_down(low)) {
+				if (cell(ot.tx, ot.ty, gx, gy) && told.size() < 12) {
+					// The steps of one flight are told once.
+					bool again = false;
+					for (const auto& [sx, sy] : told) {
+						again = again || (std::abs(sx - gx) <= 6 && std::abs(sy - gy) <= 6);
+					}
+					if (!again) {
+						told.emplace(gx, gy);
+						// The heights one gets to by walking on and about them.
+						std::set<int> floors;
+						for (int y = std::max(0, gy - yt - 6); y <= std::min(h - 1, gy + 6); ++y) {
+							for (int x = std::max(0, gx - xt - 6); x <= std::min(w - 1, gx + 6); ++x) {
+								for (const int z : stood[y * w + x]) {
+									if (z % 5 == 0) {
+										floors.insert(z);
+									}
+								}
+							}
+						}
+						stairs << (told.size() > 1 ? ",{" : "{") << json_str("name", obj->get_name()) << ','
+							   << json_int("tx", ot.tx) << ',' << json_int("ty", ot.ty) << ',' << json_int("tz", ot.tz)
+							   << ',' << json_int("top", ot.tz + zt) << ",\"walk_to\":[";
+						bool first = true;
+						for (const int z : floors) {
+							stairs << (first ? "" : ",") << z;
+							first = false;
+						}
+						stairs << "]}";
+					}
+				}
+				continue;
+			}
+			if (info.is_door() || ot.tz >= at.tz + tall || ot.tz + zt <= at.tz) {
+				continue;
+			}
+			const char kind = obstacle_kind(low, info);
+			if (!kind) {
+				continue;
+			}
+			for (int y = 0; y < yt; ++y) {
+				for (int x = 0; x < xt; ++x) {
+					if (cell(ot.tx - x, ot.ty - y, gx, gy)) {
+						if (kind == 'o') {
+							++solid[low.empty() ? "shape " + std::to_string(obj->get_shapenum()) : low];
+						}
+						char& r = rows[gy][gx];
+						// What cannot be seen past goes before what stands against it.
+						if (r == ' ' || r == 'o' || (r == 'T' && kind != 'o')) {
+							r = kind;
+						}
+					}
+				}
+			}
+		}
+		// And the ground.
+		for (int gy = 0; gy < h; ++gy) {
+			for (int gx = 0; gx < w; ++gx) {
+				char&            r    = rows[gy][gx];
+				const Tile_coord t    = tile(gx, gy, at.tz);
+				int              away = 99;
+				for (const int z : stood[gy * w + gx]) {
+					if (std::abs(floor_of(z) - here) < std::abs(away)) {
+						away = floor_of(z) - here;
+					}
+				}
+				if (away == 0) {
+					r = at.tz == 0 && poisons_at(av, Tile_coord(t.tx, t.ty, 0)) ? '%' : '.';
+					continue;
+				}
+				if (away != 99) {
+					r = away > 0 ? '>' : '<';
+					continue;
+				}
+				Map_chunk* const ch = gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk);
+				ch->setup_cache();
+				const int lx = t.tx % c_tiles_per_chunk;
+				const int ly = t.ty % c_tiles_per_chunk;
+				int       nl = at.tz;
+				if (!ch->is_blocked(tall, at.tz, lx, ly, nl, flags, std::max<int>(1, at.tz), 1)) {
+					r = floor_of(nl) < here ? 'v' : ':';
+				} else if (r == ' ') {
+					r = ch->get_flat(lx, ly).get_info().is_water() ? '~' : '#';
+				}
+			}
+		}
+		// Where the view can be left on foot, and what else bounds the way.
+		std::ostringstream ways;
+		std::ostringstream shut;
+		static const char* const side[4] = {"north", "east", "south", "west"};
+		bool                     any     = false;
+		for (int s = 0; s < 4; ++s) {
+			const int len  = s % 2 ? h : w;
+			const auto edge = [&](int i) {
+				return s == 0 ? i : s == 2 ? (h - 1) * w + i : s == 1 ? i * w + w - 1 : i * w;
+			};
+			bool open = false;
+			for (int i = 0; i < len;) {
+				const char r = rows[edge(i) / w][edge(i) % w];
+				if (r != '.' && r != '%') {
+					++i;
+					continue;
+				}
+				int j = i;
+				while (j + 1 < len && std::strchr(".%", rows[edge(j + 1) / w][edge(j + 1) % w])) {
+					++j;
+				}
+				const Tile_coord a = tile(edge(i) % w, edge(i) / w, at.tz);
+				const Tile_coord b = tile(edge(j) % w, edge(j) / w, at.tz);
+				ways << (any ? ",{" : "{") << json_str("side", side[s]) << ",\"from\":[" << a.tx << ',' << a.ty
+					 << "],\"to\":[" << b.tx << ',' << b.ty << "]}";
+				any = open = true;
+				i          = j + 1;
+			}
+			if (!open) {
+				// What the reachable ground runs up against on that side.
+				std::map<char, int> against;
+				for (int c = 0; c < w * h; ++c) {
+					const int dx = c % w - rx;
+					const int dy = c / w - ry;
+					const int q  = std::abs(dx) * ry > std::abs(dy) * rx ? (dx > 0 ? 1 : 3) : (dy > 0 ? 2 : 0);
+					if (q != s || !std::strchr(".%", rows[c / w][c % w])) {
+						continue;
+					}
+					const int nx = c % w + step_x[s];
+					const int ny = c / w + step_y[s];
+					if (nx >= 0 && nx < w && ny >= 0 && ny < h && !std::strchr(".%", rows[ny][nx])) {
+						++against[rows[ny][nx]];
+					}
+				}
+				std::string kinds;
+				for (int n = 0; n < 3 && !against.empty(); ++n) {
+					const auto best = std::max_element(against.begin(), against.end(), [](const auto& p, const auto& q) {
+						return p.second < q.second;
+					});
+					kinds += best->first;
+					against.erase(best);
+				}
+				shut << (shut.str().empty() ? "" : ",") << '"' << side[s] << "\":\"" << json_escape(kinds) << '"';
+			}
+		}
+		// Over it all, the things worth knowing that are on our floor; those on
+		// another are listed.
+		std::ostringstream others;
+		int                n_others = 0;
+		const auto         put      = [&](const Game_object* obj, const std::string& name, char c) {
+            const Tile_coord ot = obj->get_tile();
+            int              gx;
+            int              gy;
+            if (!cell(ot.tx, ot.ty, gx, gy)) {
+                return;
+            }
+            if (floor_of(ot.tz) == here) {
+                rows[gy][gx] = c;
+            } else if (n_others < 16 && c != '+' && c != '/') {
+                others << (n_others++ ? ",{" : "{") << json_str("name", name) << ',' << json_int("tx", ot.tx) << ','
+                       << json_int("ty", ot.ty) << ',' << json_int("tz", ot.tz) << ','
+                       << json_bool("above", floor_of(ot.tz) > here) << '}';
+            }
+		};
+		for (Game_object* obj : objs) {
+			if (!obj || obj->as_actor()) {
+				continue;
+			}
+			const Shape_info& info = obj->get_info();
+			const std::string low  = lower_name(obj);
+			if (info.is_door()) {
+				put(obj, low, LLM_agent::door_is_closed(obj) ? '+' : '/');
+			} else if (low.empty()) {
+				continue;
+			} else if (leads_up_or_down(low)) {
+				int        gx;
+				int        gy;
+				Tile_coord ot = obj->get_tile();
+				if (cell(ot.tx, ot.ty, gx, gy)) {
+					rows[gy][gx] = 'E';
+				}
+			} else if (low.find("portcullis") != std::string::npos || low.find("gateway") != std::string::npos
+					   || (low.find("gate") != std::string::npos && low.find("fence") == std::string::npos)) {
+				put(obj, low, 'G');
+			} else if (info.is_body_shape()) {
+				put(obj, low, obj->as_container() ? 'b' : 'x');
+			} else if (info.get_shape_class() == Shape_info::container) {
+				put(obj, low, 'n');
+			} else if (!obstacle_kind(low, info) && obj->is_dragable()) {
+				put(obj, low, '*');
+			}
+		}
+		std::vector<Actor*> npcs;
+		gwin->get_nearby_npcs(npcs);
+		for (Actor* npc : npcs) {
+			if (npc && npc != av) {
+				put(npc, person_name(npc),
+					npc->is_dead() ? (npc->as_container() ? 'b' : 'x') : npc->get_party_id() >= 0 ? 'C' : '&');
+			}
+		}
+		rows[ry][rx] = '@';
+		std::string grid;
+		for (const std::string& r : rows) {
+			grid += (grid.empty() ? "" : "\n") + r;
+		}
+		std::ostringstream os;
+		os << "{\"ok\":true," << json_int("tx0", tile(0, 0, 0).tx) << ',' << json_int("ty0", tile(0, 0, 0).ty) << ','
+		   << json_int("tz", at.tz) << ',' << json_str("grid", grid) << ",\"stairs\":[" << stairs.str()
+		   << "],\"solid\":{";
+		bool first_solid = true;
+		for (const auto& [name, n] : solid) {
+			os << (first_solid ? "\"" : ",\"") << json_escape(name) << "\":" << n;
+			first_solid = false;
+		}
+		os << "},\"ways_out\":[" << ways.str() << "],\"shut\":{" << shut.str() << "},\"other_floors\":[" << others.str()
+		   << "]}";
+		return os.str();
+	}
+
+	// The country, in squares of 8 by 8 tiles. 'seen' has a '1' for each square
+	// the agent has laid eyes on; of the others nothing is told. For each: what
+	// the land is, whether one can walk there from here over land that has been
+	// seen; and where such a walk comes to the edge of what has been.
+	std::string survey_land(Actor* av, int x0, int y0, int w, int h, const std::string& seen) {
+		constexpr int      side = 8;
+		Game_window* const gwin = Game_window::get_instance();
+		Game_map* const    gmap = gwin->get_map();
+		const Tile_coord   at   = av->get_tile();
+		const int          tw   = w * side;
+		const int          th   = h * side;
+		const int          flags = av->get_type_flags();
+		const auto known = [&](int tx, int ty) {
+			return tx >= 0 && ty >= 0 && tx < tw && ty < th && seen[(ty / side) * w + tx / side] == '1';
+		};
+		std::vector<char> land(tw * th, 0);
+		std::set<std::pair<int, int>> chunks;
+		for (int i = 0; i < w * h; ++i) {
+			if (seen[i] == '1') {
+				chunks.emplace(
+						(x0 + (i % w) * side) / c_tiles_per_chunk, (y0 + (i / w) * side) / c_tiles_per_chunk);
+			}
+		}
+		for (const auto& [cx, cy] : chunks) {
+			if (cx < 0 || cy < 0 || cx >= c_num_chunks || cy >= c_num_chunks) {
+				continue;
+			}
+			gmap->ensure_chunk_read(cx, cy);
+			Map_chunk* const ch = gmap->get_chunk(cx, cy);
+			ch->setup_cache();
+			const int bx = cx * c_tiles_per_chunk - x0;
+			const int by = cy * c_tiles_per_chunk - y0;
+			for (int y = 0; y < c_tiles_per_chunk; ++y) {
+				for (int x = 0; x < c_tiles_per_chunk; ++x) {
+					if (!known(bx + x, by + y) || land[(by + y) * tw + bx + x]) {
+						continue;
+					}
+					const ShapeID     flat = ch->get_flat(x, y);
+					const char* const nm   = flat.get_shapenum() >= 0 ? get_item_name(flat.get_shapenum()) : nullptr;
+					const std::string name(nm ? nm : "");
+					char&             c = land[(by + y) * tw + bx + x];
+					if (flat.get_info().is_water()) {
+						c = '~';
+					} else if (name == "cobblestone" || name == "sidewalk" || name == "rut" || name == "dirt"
+							   || name.find("road") != std::string::npos || name.find("path") != std::string::npos) {
+						c = '-';
+					} else if (name.find("swamp") != std::string::npos) {
+						c = '%';
+					}
+				}
+			}
+			Object_iterator it(ch->get_objects());
+			Game_object*    obj;
+			while ((obj = it.get_next()) != nullptr) {
+				if (obj->as_actor() || obj->get_lift() > 4) {
+					continue;
+				}
+				const Shape_info& info = obj->get_info();
+				const char        kind = obstacle_kind(lower_name(obj), info);
+				if (kind != '^') {
+					continue;
+				}
+				const Tile_coord ot = obj->get_tile();
+				const int        fr = obj->get_framenum();
+				for (int y = 0; y < info.get_3d_ytiles(fr); ++y) {
+					for (int x = 0; x < info.get_3d_xtiles(fr); ++x) {
+						if (known(ot.tx - x - x0, ot.ty - y - y0)) {
+							land[(ot.ty - y - y0) * tw + ot.tx - x - x0] = '^';
+						}
+					}
+				}
+			}
+		}
+		// Walk all of it, through doors as well (a goto opens them).
+		std::vector<unsigned char>                        been(tw * th, 0);    // One bit to a floor.
+		std::deque<std::pair<int, int>>                   queue;
+		std::set<std::pair<int, int>>                     edge;    // Last squares before the unseen.
+		std::ostringstream                                beyond;
+		const int                                         start = (at.ty - y0) * tw + at.tx - x0;
+		bool                                              cut   = false;
+		const auto                                        bit   = [](int tz) {
+            return static_cast<unsigned char>(1 << std::clamp(floor_of(tz) + 2, 0, 7));
+		};
+		if (known(at.tx - x0, at.ty - y0)) {
+			been[start] = bit(at.tz);
+			queue.emplace_back(start, at.tz);
+		}
+		while (!queue.empty()) {
+			const auto [c, tz] = queue.front();
+			queue.pop_front();
+			for (int d = 0; d < 4; ++d) {
+				const int tx = c % tw + step_x[d];
+				const int ty = c / tw + step_y[d];
+				if (x0 + tx < 0 || y0 + ty < 0 || x0 + tx >= c_num_tiles || y0 + ty >= c_num_tiles) {
+					continue;
+				}
+				const bool in = known(tx, ty);
+				if (in && (been[ty * tw + tx] & bit(tz))) {
+					continue;
+				}
+				if (!in && edge.count({(c % tw) / side, (c / tw) / side})) {
+					continue;
+				}
+				gmap->ensure_chunk_read((x0 + tx) / c_tiles_per_chunk, (y0 + ty) / c_tiles_per_chunk);
+				Tile_coord       to(x0 + tx, y0 + ty, tz);
+				const Tile_coord from(x0 + c % tw, y0 + c / tw, tz);
+				if (!can_step(av, from, to, flags)) {
+					Game_object* const door = Game_object::find_blocking(Tile_coord(x0 + tx, y0 + ty, tz));
+					if (!door || !door->get_info().is_door()) {
+						continue;
+					}
+					to = Tile_coord(x0 + tx, y0 + ty, tz);
+				}
+				if (!in) {
+					if (tx < 0 || ty < 0 || tx >= tw || ty >= th) {
+						cut = true;    // Off the map drawn, not off what is known.
+						continue;
+					}
+					edge.emplace((c % tw) / side, (c / tw) / side);
+					beyond << (edge.size() > 1 ? ",[" : "[") << from.tx << ',' << from.ty << ",\""
+						   << "nesw"[d] << "\"]";
+					continue;
+				}
+				if (been[ty * tw + tx] & bit(to.tz)) {
+					continue;
+				}
+				been[ty * tw + tx] |= bit(to.tz);
+				queue.emplace_back(ty * tw + tx, to.tz);
+			}
+		}
+		std::string what(w * h, ' ');
+		std::string walk(w * h, '0');
+		for (int i = 0; i < w * h; ++i) {
+			if (seen[i] != '1') {
+				continue;
+			}
+			int n[128] = {0};
+			for (int t = 0; t < side * side; ++t) {
+				const int p = ((i / w) * side + t / side) * tw + (i % w) * side + t % side;
+				++n[static_cast<int>(land[p]) & 127];
+				if (been[p]) {
+					walk[i] = '1';
+				}
+			}
+			what[i] = n['^'] >= 20  ? '^'
+					  : n['~'] >= 32 ? '~'
+					  : n['%'] >= 20 ? '%'
+					  : n['-'] >= 16 ? '-'
+									 : '.';
+		}
+		std::ostringstream os;
+		os << "{\"ok\":true," << json_str("land", what) << ',' << json_str("walk", walk) << ",\"beyond\":["
+		   << beyond.str() << "]," << json_bool("off_map", cut) << '}';
+		return os.str();
 	}
 
 	// ------------------------------------------------------------------
@@ -2410,7 +2905,8 @@ namespace LLM_agent {
 			return "{\"ok\":true}";
 		}
 		// Looking something over takes no time; anything else lets it run on.
-		if (type != "stop" && type != "save" && type != "screenshot" && type != "inventory" && type != "stats" && type != "play_music") {
+		if (type != "stop" && type != "save" && type != "screenshot" && type != "inventory" && type != "stats" && type != "play_music"
+			&& type != "survey" && type != "survey_land") {
 			run_time();
 		}
 
@@ -2465,7 +2961,7 @@ namespace LLM_agent {
 			if (in_convo) {
 				static const std::set<std::string> convo_ok = {
 					"answer", "continue", "dismiss", "set_number", "wait",
-					"inventory", "stats", "save", "screenshot", "play_music"};
+					"inventory", "stats", "save", "screenshot", "play_music", "survey", "survey_land"};
 				if (convo_ok.find(type) == convo_ok.end()) {
 					const bool choices = conv->are_choices_active()
 							&& conv->get_num_answers() > 0;
@@ -3083,6 +3579,30 @@ namespace LLM_agent {
 			found->set_invalid();
 			found->move(at.tx, at.ty, at.tz);
 			return "{\"ok\":false,\"error\":\"could not equip '" + json_escape(nm) + "'\"}";
+		}
+
+		// The agent's maps: the view it has, and the country it has seen.
+		if (type == "survey" || type == "survey_land") {
+			Actor* const av = gwin->get_main_actor();
+			if (!av) {
+				return "{\"ok\":false,\"error\":\"no avatar\"}";
+			}
+			if (type == "survey") {
+				return survey_view(
+						av, std::clamp((gwin->get_width() / c_tilesize - 1) / 2, 4, 24),
+						std::clamp((gwin->get_height() / c_tilesize - 1) / 2, 4, 16));
+			}
+			long   x0 = 0;
+			long   y0 = 0;
+			long   w  = 0;
+			long   h  = 0;
+			string seen;
+			if (!get_int(action_json, "x0", x0) || !get_int(action_json, "y0", y0) || !get_int(action_json, "w", w)
+				|| !get_int(action_json, "h", h) || !get_string(action_json, "seen", seen) || w < 1 || h < 1 || w > 128
+				|| h > 128 || seen.size() != static_cast<size_t>(w * h)) {
+				return "{\"ok\":false,\"error\":\"survey_land needs x0, y0, w, h and seen\"}";
+			}
+			return survey_land(av, x0, y0, w, h, seen);
 		}
 
 		if (type == "stats") {

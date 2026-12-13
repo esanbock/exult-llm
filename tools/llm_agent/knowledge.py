@@ -54,6 +54,8 @@ class KnowledgeBase:
         # Stored as {region_key: [ "cx,cy", ... ]}. Cell size = MAP_CELL tiles.
         self.MAP_CELL = 8
         self.visited_cells: dict[str, list] = {}
+        # Where a ladder or the like at "tx,ty" took us: [tx, ty, tz].
+        self.stairs_to: dict[str, list] = {}
         # Rolling window of recent conversation exchanges (kept fairly long -
         # dialogue carries the story/clues). Each: {"npc":str,"said":str} or
         # {"me":str} for the answer the agent chose.
@@ -119,6 +121,7 @@ class KnowledgeBase:
                 "npc_ids": self.npc_ids,
                 "plot_summary_turn": self.plot_summary_turn,
                 "visited_cells": self.visited_cells,
+                "stairs_to": self.stairs_to,
                 "places": self.places,
                 "hints": self.hints,
                 "trail": self.trail,
@@ -156,6 +159,7 @@ class KnowledgeBase:
             kb.action_history = list(data.get("action_history", []))
             kb.current_quest = data.get("current_quest") or None
             kb.visited_cells = dict(data.get("visited_cells", {}) or {})
+            kb.stairs_to = dict(data.get("stairs_to", {}) or {})
             kb.turn_counter = int(data.get("turn_counter", 0) or 0)
             # Safety: never let the counter be BELOW the highest turn already in
             # the action log (guarantees monotonic increase even if the saved
@@ -2205,10 +2209,13 @@ class KnowledgeBase:
         out.sort(key=lambda e: e["dist"])
         return out[:limit]
 
-    def render_area_map(self, here_tx: int, here_ty: int, region: str = "world",
-                        across: int = 61, down: int = 41) -> str:
-        """The country around the avatar, from memory: where he has walked, what
-        was in view from there, the buildings found, and what was never seen."""
+    # What the country is like, as the game's survey of it says.
+    LAND = {"^": "cliff, mountain or cave rock", "~": "water", "%": "swamp", "-": "road or bare earth"}
+
+    def area_window(self, here_tx: int, here_ty: int, region: str = "world",
+                    across: int = 61, down: int = 41) -> dict:
+        """The squares round the avatar that he has walked or seen, as the game's
+        "survey_land" wants them: what it tells of is never more than these."""
         c = self.MAP_CELL
         walked: set = set()
         for k in self.visited_cells.get(region, []):
@@ -2226,19 +2233,46 @@ class KnowledgeBase:
             n = max(abs(x1 - x0), abs(y1 - y0)) // c + 1
             for t in range(n + 1):
                 walked.add(((x0 + (x1 - x0) * t // n) // c, (y0 + (y1 - y0) * t // n) // c))
-        # The game view reaches 32 tiles to each side and 24 up and down.
-        seen = {(x + i, y + j) for x, y in walked for i in range(-4, 5) for j in range(-3, 4)}
-        left, top = here_tx // c - across // 2, here_ty // c - down // 2
-        grid = [["." if (left + i, top + j) in seen else " " for i in range(across)]
-                for j in range(down)]
+        walked.add((here_tx // c, here_ty // c))
+        # The game view reaches some 19 tiles to each side and 12 up and down.
+        seen = {(x + i, y + j) for x, y in walked for i in range(-2, 3) for j in range(-1, 2)}
+        left, top = max(0, here_tx // c - across // 2), max(0, here_ty // c - down // 2)
+        return {"walked": walked, "left": left, "top": top, "across": across, "down": down,
+                "ask": {"type": "survey_land", "x0": left * c, "y0": top * c, "w": across, "h": down,
+                        "seen": "".join("1" if (left + i, top + j) in seen else "0"
+                                        for j in range(down) for i in range(across))}}
 
-        def put(x, y, ch):
+    def render_area_map(self, here_tx: int, here_ty: int, region: str = "world",
+                        survey=None, window: "dict | None" = None) -> str:
+        """The country around the avatar, from memory: where he has walked, what
+        was in view from there, the buildings found, and what was never seen.
+        "survey": the game's answer to area_window()["ask"], for the lie of the land."""
+        c = self.MAP_CELL
+        win = window or self.area_window(here_tx, here_ty, region)
+        left, top, across, down = win["left"], win["top"], win["across"], win["down"]
+        sv = survey if isinstance(survey, dict) and survey.get("ok") else None
+        grid = []
+        for j in range(down):
+            row = []
+            for i in range(across):
+                k = j * across + i
+                if win["ask"]["seen"][k] != "1":
+                    row.append(" ")
+                elif not sv:
+                    row.append(".")
+                else:
+                    land = sv["land"][k]
+                    row.append(land if land in self.LAND else "." if sv["walk"][k] == "1" else ":")
+            grid.append(row)
+
+        def put(x, y, ch, over=True):
             if 0 <= x - left < across and 0 <= y - top < down:
-                grid[y - top][x - left] = ch
+                if over or grid[y - top][x - left] in ".: ":
+                    grid[y - top][x - left] = ch
                 return True
             return False
-        for x, y in walked:
-            put(x, y, "+")
+        for x, y in win["walked"]:
+            put(x, y, "+", over=not sv)
         named = []
         for r in self.buildings.values() if region == "world" else []:
             if self.is_not_a_building(r):
@@ -2258,11 +2292,46 @@ class KnowledgeBase:
         put(here_tx // c, here_ty // c, "@")
         head = " " * 6 + "".join(f"{(left + i) * c:<10}" for i in range(0, across, 10))
         rows = [f"{(top + j) * c:>5} " + "".join(g).rstrip() for j, g in enumerate(grid)]
-        return (f"MAP, north up, {c} tiles to a character; tx along the top, ty down the side.\n"
-                "@ you, + walked, . seen in passing, # building you have been in, "
-                "? building not entered, T town, blank = NEVER SEEN.\n"
-                + head + "\n" + "\n".join(rows)
-                + ("\n" + "; ".join(named[:40]) if named else ""))
+        key = ("@ you, + walked, " + (
+            "".join(f"{k} {v}, " for k, v in self.LAND.items())
+            + ". other ground you can walk to from here, : ground seen but with no way to it over "
+              "what you have seen, " if sv else ". seen in passing, ")
+            + "# building you have been in, ? building not entered, T town, blank = NEVER SEEN.")
+        out = [f"MAP, north up, {c} tiles to a character; tx along the top, ty down the side.", key,
+               head, *rows]
+        if sv:
+            out.append(self._edges_of_the_known(sv, here_tx, here_ty))
+        if named:
+            out.append("; ".join(named[:40]))
+        return "\n".join(out)
+
+    @staticmethod
+    def _edges_of_the_known(sv: dict, tx: int, ty: int) -> str:
+        """Where one can walk from here into what was never seen, nearest first:
+        neighbouring squares told as one."""
+        left, groups = [tuple(b) for b in sv.get("beyond") or []], []
+        while left:
+            group, todo = [], [left.pop()]
+            while todo:
+                a = todo.pop()
+                group.append(a)
+                near = [b for b in left if abs(a[0] - b[0]) <= 12 and abs(a[1] - b[1]) <= 12]
+                for b in near:
+                    left.remove(b)
+                todo += near
+            groups.append(group)
+        full = {"n": "north", "e": "east", "s": "south", "w": "west"}
+        told = []
+        for g in sorted(groups, key=lambda g: min(abs(x - tx) + abs(y - ty) for x, y, _ in g)):
+            x, y, _ = min(g, key=lambda b: abs(b[0] - tx) + abs(b[1] - ty))
+            ways = [d for d in "nesw" if any(b[2] == d for b in g)]
+            told.append(f"({x},{y}) " + "/".join(full[d] for d in ways))
+        more = " It goes on beyond the edge of this map too." if sv.get("off_map") else ""
+        if not told:
+            return ("UNEXPLORED: none. Everywhere you can walk to from here, on this map, you have "
+                    "seen." + more)
+        return (f"UNEXPLORED, and you can walk there from here ({len(told)} places, nearest first): "
+                + "; ".join(told[:12]) + "." + more)
 
     # ----- automatic knowledge capture -----------------------------------
     # Phrases that suggest an NPC is giving a task/lead worth remembering as a

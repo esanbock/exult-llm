@@ -252,6 +252,7 @@ conversation ends.
   ambient_speech - what people and creatures near you said aloud: {who, said}.
   nearby    - people and creatures: {name, tx, ty, tz, dir, status, HOSTILE,
               condition}. status: new = you never talked; talked = you have.
+              "floor": "above yours" or "below yours", for who is on another.
               condition: sleeping, paralyzed, poisoned, charmed...; a sleeper
               cannot be talked to.
   party     - your companions: health, food, hunger, how each fights if not as
@@ -259,7 +260,8 @@ conversation ends.
   objects   - things: {name, tx, ty, tz, dir}. "body": a body that holds something;
               "searchable_container": a chest, desk, bag...; "contents": what was
               seen in it; "corpse_not_lootable": a body that holds nothing;
-              "owned": somebody's property; "town_exit": a gate.
+              "owned": somebody's property; "town_exit": a gate; "floor" as for
+              nearby.
   doors     - {name, tx, ty, dir, closed}.
   buildings_nearby - buildings, nearest first: id ("goto" takes it), what it looks
               like, size, what and whom you saw inside and when, whether you have
@@ -345,10 +347,14 @@ conversation ends.
   examine - Look closely at one thing or person in sight: what it is, whether it
             opens, what lies right around it. params: {"name":"<thing>"}. Shown
             next turn as "examined", with a picture if you can see images.
-  map     - The country around you as you remember it: where you have walked, what
-            you saw, buildings, and what you have never seen. params: none.
-  local_map - Map of the tiles right around you, at your height, with a legend.
-            params: none. Shown next turn as "local_map".
+  map     - The country around you as you remember it: where you walked, cliffs,
+            water, swamp, roads and buildings, what can be reached from here, and
+            where the unexplored begins. params: none. Shown next turn as
+            "area_map".
+  local_map - Map of the tiles in view, at your height, with a legend: what can be
+            walked to and what stands in the way; the ways out on each side; which
+            floors the stairs join; who and what is on other floors. params: none.
+            Shown next turn as "local_map".
   screenshot - The game screen, attached to your next turn if you can see images:
             from above at an angle, north up; you are the one with blond hair and
             a red cape. params: none.
@@ -1455,6 +1461,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
              "ty": (n.get("ty") if n.get("ty") is not None
                     else (p.get("ty", 0) + n.get("dy", 0))),
              "tz": (p.get("tz", 0) or 0) + (n.get("dz", 0) or 0),
+             **_other_floor((p.get("tz", 0) or 0) + (n.get("dz", 0) or 0), p.get("tz", 0)),
              "dir": _compass(n.get("dx", 0), n.get("dy", 0)),
              "status": ("talked" if kb and n.get("name")
                         and kb.talk_status(n["name"]) != "new" else "new"),
@@ -1488,6 +1495,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
              "tx": p.get("tx", 0) + o.get("dx", 0),
              "ty": p.get("ty", 0) + o.get("dy", 0),
              "tz": (p.get("tz", 0) or 0) + (o.get("dz", 0) or 0),
+             **_other_floor((p.get("tz", 0) or 0) + (o.get("dz", 0) or 0), p.get("tz", 0)),
              "dir": _compass(o.get("dx", 0), o.get("dy", 0)),
              **({"body": True} if o.get("body") else {}),
              **({"searchable_container": True} if o.get("container") else {}),
@@ -2608,42 +2616,96 @@ def _hand_examine(session: dict, kb, ex: dict, step: int) -> None:
 _LOCAL_MAP_LEGEND = {
     "@": "you",
     "C": "a companion in your party",
-    "&": "another person",
-    "b": "a body you can loot",
-    "x": "a body with nothing to take",
-    "n": "a container you can open",
-    "*": "a loose item you can pick up",
-    "E": "an exit or route to another level: gate, stairs, ladder, trapdoor",
-    "+": "a closed door (open it to pass)",
+    "&": "another person or a creature",
+    "b": "a body that holds something",
+    "x": "a body that holds nothing",
+    "n": "a container",
+    "*": "a loose item",
+    "E": "stairs, a ladder or a trapdoor",
+    "G": "a gate",
+    "+": "a closed door",
     "/": "an open door",
-    "W": "a building wall or roof at your height",
-    "=": "a fence or barrier (look for a gap or gate)",
+    ".": "ground you can walk to",
+    "%": "swamp you can walk to; it poisons",
+    ":": "open ground, but no way to it within this view",
+    ">": "a floor above yours that you can walk up to",
+    "<": "a floor below yours that you can walk down to",
+    "v": "open air, ground below",
+    "W": "wall or window",
+    "^": "cliff, mountain, cave rock or boulder",
+    "T": "tree or bush",
+    "o": "furniture or another solid thing",
+    "=": "fence or rail",
     "~": "water",
-    "%": "swamp: you can wade in, but it poisons",
-    "#": "blocked at your height (wall, tree, furniture...)",
-    ".": "floor you can stand on at your height",
-    "v": "open air: nothing at your height, ground below (you can't walk there)",
+    "#": "blocked, by nothing that has a name",
 }
+_BOUNDS = {"^": "rock", "~": "water", "W": "walls", "T": "trees", "=": "a fence", "o": "furniture",
+           ":": "ground that cannot be reached", "v": "a drop", ">": "a higher floor",
+           "<": "a lower floor", "#": "something without a name", "+": "a closed door"}
 
 
-def _local_map_view(state: dict) -> dict:
-    """The engine's grid, packaged for the model with its legend and reading
-    instructions (returned by the local_map tool)."""
-    grid = state.get("grid") or ""
-    rows = grid.split("\n") if grid else []
-    ox, oy = state.get("grid_origin_tx"), state.get("grid_origin_ty")
+def _local_map_view(sv: dict, kb=None) -> dict:
+    """The game's survey of the view, with its legend (for the local_map tool)."""
+    if not isinstance(sv, dict) or not sv.get("ok"):
+        return {"error": (sv or {}).get("error", "no map")}
+    rows = sv["grid"].split("\n")
+    used = set("".join(rows))
+    solid = [n.strip() for n, c in sorted((sv.get("solid") or {}).items(), key=lambda nc: -nc[1])
+             if c > 1 and not n.startswith("shape ")][:6]
+    ways = []
+    if kb is not None:
+        c = kb.MAP_CELL
+        walked = kb.area_window(sv["tx0"], sv["ty0"])["walked"]
+    off = {"north": (0, -1), "south": (0, 1), "west": (-1, 0), "east": (1, 0)}
+    for w in sv.get("ways_out") or []:
+        (ax, ay), (bx, by) = w["from"], w["to"]
+        line = (f"{w['side']}: open at ({ax},{ay})" if (ax, ay) == (bx, by)
+                else f"{w['side']}: open from ({ax},{ay}) to ({bx},{by})")
+        if kb is not None:
+            # A few squares further on: been there?
+            dx, dy = off[w["side"]]
+            on = {((x + dx * c * k) // c, (y + dy * c * k) // c)
+                  for x, y in ((ax, ay), ((ax + bx) // 2, (ay + by) // 2), (bx, by)) for k in (1, 2, 3)}
+            line += "; you have walked there" if on & walked else "; unexplored"
+        ways.append(line)
+    for side, kinds in (sv.get("shut") or {}).items():
+        what = [_BOUNDS[k] for k in kinds if k in _BOUNDS]
+        ways.append(f"{side}: no way out in view" + (", blocked by " + " and ".join(what[:2]) if what else ""))
+    if not sv.get("ways_out"):
+        ways.append("The ground you can walk to ends within this view"
+                    + (", unless a door opens." if "+" in used else "."))
+    stairs = []
+    for s in sv.get("stairs") or []:
+        to = [z for z in s.get("walk_to") or []]
+        line = f"{s['name']} at ({s['tx']},{s['ty']}), height {s['tz']} to {s['top']}"
+        known = (kb.stairs_to.get(f"{s['tx']},{s['ty']}") if kb is not None else None)
+        if known:
+            line += f"; using it took you to ({known[0]},{known[1]}), height {known[2]}"
+        elif len(to) > 1:
+            line += "; on foot they join the floors at height " + " and ".join(map(str, to))
+        elif not to:
+            line += "; no way to them in view"
+        else:
+            line += f"; the floor at height {to[0]} is all that can be walked to about them"
+        stairs.append(line)
     return {
         "rows": rows,
-        "legend": _LOCAL_MAP_LEGEND,
-        "how_to_read": (
-            "Each character is one tile, seen from above. North is up, east is "
-            "right. You are the @ in the centre. Row 0 is the top row and "
-            f"column 0 the left column; the character at row r, column c is "
-            f"tile ({ox}+c, {oy}+r), which you can goto. The map is a slice at "
-            "YOUR height: walls and scenery only show if they are at your "
-            "level, while people and items show from any level. Routes between "
-            "levels are the E tiles."),
+        "legend": {k: v + (": " + ", ".join(solid) if k == "o" and solid else "")
+                   for k, v in _LOCAL_MAP_LEGEND.items() if k in used},
+        "tiles": (f"One character is one tile, north up. Row r, column c is tile "
+                  f"({sv['tx0']}+c, {sv['ty0']}+r). Drawn at your height, {sv['tz']}."),
+        "ways_out": ways,
+        **({"stairs": stairs} if stairs else {}),
+        **({"on_other_floors": [f"{o['name']} ({o['tx']},{o['ty']}), height {o['tz']}, "
+                                + ("above" if o["above"] else "below") + " you"
+                                for o in sv["other_floors"]]} if sv.get("other_floors") else {}),
     }
+
+
+def _other_floor(tz, mine) -> dict:
+    """For a person or thing that is not on your floor (one is 5 high)."""
+    a, b = (tz or 0) // 5, (mine or 0) // 5
+    return {} if a == b else {"floor": "above yours" if a > b else "below yours"}
 
 
 def describe_scene(state: dict, kb=None) -> str:
@@ -3049,6 +3111,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 and session.get("trail_map") == state.get("map_num", 0)):
             kb.record_trail(_was, _at)
         session["trail_at"], session["trail_map"] = _at, state.get("map_num", 0)
+        # A ladder takes you elsewhere at once: remember where.
+        _up = session.pop("climbed", None)
+        if _up and (abs((_pp0.get("tz") or 0) - _up[2]) >= 5
+                    or max(abs(_at[0] - _up[0]), abs(_at[1] - _up[1])) > 12):
+            kb.stairs_to[f"{_up[3]},{_up[4]}"] = [*_at, _pp0.get("tz") or 0]
         kb.party = {m.get("name") for m in state.get("party_members") or []}
         if not state.get("conversation_in_progress"):
             _arr = kb.arrive_in(*_at)
@@ -4311,9 +4378,13 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # (the screen grid only shows a small radius). Shown next turn as area_map.
     if isinstance(action, dict) and action.get("type") == "map":
         _pp = state.get("player") or {}
+        _reg = str(state.get("map_num", "world"))
+        _win = kb.area_window(_pp.get("tx", 0), _pp.get("ty", 0), _reg)
+        _land = exult.act(_win["ask"])
+        if not _land.get("ok"):
+            print(f"[{step:03d}] map: no survey of the land: {_land}")
         session["area_map"] = kb.render_area_map(
-            _pp.get("tx", 0), _pp.get("ty", 0),
-            region=str(state.get("map_num", "world")))
+            _pp.get("tx", 0), _pp.get("ty", 0), _reg, survey=_land, window=_win)
         kb.record_action("checked the area map")
         if window.available:
             window.set_action("[map] reviewed the area map")
@@ -4432,7 +4503,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         action = {"type": "wait", "_counted": True}
 
     if isinstance(action, dict) and action.get("type") == "local_map":
-        session["local_map"] = _local_map_view(state)
+        session["local_map"] = _local_map_view(exult.act({"type": "survey"}), kb)
         kb.record_action("checked the local map")
         if window.available:
             window.set_action("[local_map] reviewed the local map")
@@ -6284,6 +6355,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         elif atype == "talk":
             outcome = " (conversed)" if _ok else " -> could not talk"
         elif atype == "use":
+            if (_ok and result.get("tx") is not None
+                    and any(w in str(result.get("object")).lower() for w in ("stair", "ladder", "trapdoor"))):
+                _p0 = state.get("player") or {}
+                session["climbed"] = (_p0.get("tx", 0), _p0.get("ty", 0), _p0.get("tz", 0) or 0,
+                                      result["tx"], result["ty"])
             if _ok:
                 outcome = f" -> used {result.get('object', detail)}"
                 # "use cup" x12, then "use garbage": using a non-food item
