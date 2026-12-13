@@ -4369,8 +4369,13 @@ namespace LLM_agent {
 			Game_object::find_nearby(objs, at, -1, 5, 128);
 			std::vector<std::pair<int, Game_object_shared>> walls;
 			for (Game_object* obj : objs) {
-				if (!obj || obj->as_actor()
-					|| lower(obj->get_name()).find("wall") == std::string::npos) {
+				if (!obj || obj->as_actor()) {
+					continue;
+				}
+				// The rock of a cave hides doors as well as any wall.
+				const std::string stuff = lower(obj->get_name());
+				if (stuff.find("wall") == std::string::npos && stuff.find("cavern") == std::string::npos
+					&& stuff.find("mountain") == std::string::npos) {
 					continue;
 				}
 				const Tile_coord ot = obj->get_tile();
