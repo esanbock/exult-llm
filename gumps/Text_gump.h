@@ -33,9 +33,17 @@ protected:
 	int   font;         // The shape in fonts.vga to use
 	bool  from_help;    // Text is from help system
 
+	inline static int num_open = 0;    // How many there are now.
+
 public:
 	Text_gump(int shapenum, int fnt = 4)
-			: Gump(nullptr, shapenum), text(nullptr), textlen(0), curtop(0), curend(0), font(fnt), from_help(false) {}
+			: Gump(nullptr, shapenum), text(nullptr), textlen(0), curtop(0), curend(0), font(fnt), from_help(false) {
+		++num_open;
+	}
+
+	static bool any_open() {
+		return num_open > 0;
+	}
 
 	~Text_gump() override;
 

@@ -27,7 +27,7 @@ from typing import Any, Optional
 class ExultClient:
     """Synchronous client for the Exult agent bridge."""
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 45999, timeout: float = 5.0):
+    def __init__(self, host: str = "127.0.0.1", port: int = 45999, timeout: float = 25.0):
         self.host = host
         self.port = port
         self.timeout = timeout

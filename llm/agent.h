@@ -37,6 +37,9 @@
  */
 namespace LLM_agent {
 
+	// A left click in the corner: puts away whatever waits for one.
+	void push_click();
+
 	// Serialize the current game state to a JSON object (single line, no
 	// trailing newline).  Never throws; returns a valid JSON object even
 	// when the world is not yet loaded (fields become null/empty).

@@ -45,6 +45,7 @@
 
 #include "agentserver.h"
 
+#include "Text_gump.h"
 #include "agent.h"
 
 #include <atomic>
@@ -364,6 +365,19 @@ namespace LLM_agent {
 		}
 		LLM_agent_view_tick();
 		LLM_agent::hold_tick(g_connected.load());
+		if (g_current && Text_gump::any_open()) {
+			// A book or scroll the agent opened waits for a click at every page.
+			// Turn them; the reply has all of the text.
+			static auto turned = std::chrono::steady_clock::now();
+			const auto  now    = std::chrono::steady_clock::now();
+			if (now - turned >= std::chrono::milliseconds(400)) {
+				turned = now;
+				LLM_agent::push_click();
+			}
+			if (now - g_current->since < std::chrono::seconds(20)) {
+				return;
+			}
+		}
 		if (g_current && !g_current->replied) {
 			// Signs and the like close by themselves at once: give them time.
 			if (std::chrono::steady_clock::now() - g_current->since < std::chrono::milliseconds(1500)) {

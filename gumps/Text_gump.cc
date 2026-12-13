@@ -85,6 +85,7 @@ void Text_gump::end_layer_paint(int w, int h, Image_buffer8* prev_target) {
 }
 
 Text_gump::~Text_gump() {
+	--num_open;
 	delete[] text;
 	free_render_layer();
 }
