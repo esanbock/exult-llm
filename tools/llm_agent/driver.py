@@ -316,6 +316,7 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   fight                       - blows struck near you since your last turn: who hit
                                 whom, for how much, and who was killed by whom.
   health_changed              - whose health changed since your last turn.
+  wounded                     - everyone in the party below full health, worst first.
   hungry                      - who in the party, you included, needs to eat:
                                 HUNGRY at food 9 or less, VERY HUNGRY at 4,
                                 STARVING (losing health) at 0.
@@ -1540,6 +1541,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Near the top: your own hunger was a bare number among your stats and
         # a companion's a word in the party list, and both were overlooked.
         "hungry": _who_is_hungry(state),
+        "wounded": _who_is_wounded(state),
         "enemies": state.get("enemies") or None,
         "fight": state.get("fight") or None,
         "health_changed": state.get("health_changed") or None,
@@ -2113,6 +2115,18 @@ def _hunger_word(food) -> str:
     if not isinstance(food, int) or food > 9:
         return ""
     return "STARVING" if food <= 0 else "VERY HUNGRY" if food <= 4 else "HUNGRY"
+
+
+def _who_is_wounded(state: dict) -> str:
+    """Everyone in the party below full health, yourself too; worst first."""
+    p = state.get("player") or {}
+    who = [("YOU", p)] + [(m.get("name") or "?", m)
+                          for m in state.get("party_members") or [] if not m.get("dead")]
+    hurt = [(m["hp"] / m["max_hp"], n, m) for n, m in who
+            if isinstance(m.get("hp"), int) and m.get("max_hp") and m["hp"] < m["max_hp"]]
+    return ", ".join(f"{n} {m['hp']}/{m['max_hp']}"
+                     + (" UNCONSCIOUS" if m["hp"] <= 0 else " BADLY" if f <= 0.34 else "")
+                     for f, n, m in sorted(hurt, key=lambda h: h[:2])) or None
 
 
 def _who_is_hungry(state: dict) -> str:
