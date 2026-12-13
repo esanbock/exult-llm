@@ -142,7 +142,7 @@ def show(p, keys=(), full=False, system=False):
     print("carrying:", ", ".join(pl.get("carrying") or []), "| worn:", pl.get("worn"))
     conv = bool(v.get("conversation_in_progress"))
     base = (("npc_text", "answers", "not_yet_asked_this_npc", "already_asked_this_npc",
-             "number_prompt", "alert", "ambient_speech") if conv else _SHOW)
+             "number_question", "alert", "ambient_speech") if conv else _SHOW)
     for k in list(base) + [k for k in keys if k not in base]:
         val = v.get(k)
         if val in (None, [], {}, ""):
