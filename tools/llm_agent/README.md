@@ -272,6 +272,13 @@ etc.). Their firing counts are shown in the inspector's **Guard firings** panel
 — treat a high count as a signal of where the model is struggling, not as
 "working well."
 
+They are **off** in every launcher (`--no-guards`): the agent's own action is
+always what runs. What remains only carries out its choice - a name or offset
+becomes a tile, an answer given by its text becomes that answer, pages of speech
+are turned, an open window or map is put away first, and it walks up to the
+thing it opens, unlocks, searches, reads or uses. Run `driver.py` without
+`--no-guards` to get the guards back.
+
 ---
 
 ## Shutting down

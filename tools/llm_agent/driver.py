@@ -1934,8 +1934,9 @@ def format_dialog(state: dict) -> str:
     return "\n".join(lines) if lines else "(nothing notable on screen)"
 
 
-def parse_reply(text: str) -> tuple[str, dict]:
-    """Extract (reason, action) from the model's reply."""
+def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
+    """Extract (reason, action) from the model's reply. salvage=False: don't
+    guess an action out of a reply that contains none."""
     text = text.strip()
     obj = None
     try:
@@ -1968,7 +1969,7 @@ def parse_reply(text: str) -> tuple[str, dict]:
     # "could not parse reply" -> wait). Rather than waste the turn, pull the
     # FIRST concrete intent out of that text: a "move/go toward (x,y)" tile, or
     # a recognizable action verb. This keeps the agent progressing.
-    if not isinstance(obj, dict) or ("action" not in obj and "type" not in obj):
+    if salvage and (not isinstance(obj, dict) or ("action" not in obj and "type" not in obj)):
         mt = re.search(r'(?:move|go|goto|walk|head)\w*\s+(?:toward\s+)?\(?\s*(\d{3,5})\s*,\s*(\d{3,5})\s*\)?',
                        text, re.I)
         if mt:
@@ -3170,6 +3171,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 kb.reset_talk_gate()
 
     _orig_action, _orig_reason = None, None   # set once the model replies
+    # --no-guards: nothing below may replace what the model chose. Only steps
+    # that carry out its own choice (names -> tiles, pages of speech) still run.
+    _ng = bool(getattr(args, "no_guards", False))
     if args.dry_run:
         reason, action = scripted_reply(step, state)
     else:
@@ -3614,7 +3618,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["speech_pages"] = []
             res = ollama.chat_ex(get_effective_system_prompt(), _user, images=_imgs)
         reply = res["content"]
-        reason, action = parse_reply(reply)
+        reason, action = parse_reply(reply, salvage=not _ng)
         # --no-guards experiment: snapshot the model's OWN parsed action so we
         # can restore it before dispatch, letting the raw model drive with the
         # guard overrides neutralized (we still keep the essential normalizers:
@@ -3693,6 +3697,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         and abs(action["tx"] - _px) <= 1
                         and abs(action.get("ty", _py) - _py) <= 1)
             _arrived_here = (session.get("last_goto_arrived_target") == str(_tgt))
+            if _ng:
+                # One step off is a real move (a pressure plate, a doorway).
+                _at_tile = _at_tile and (action["tx"], action.get("ty", _py)) == (_px, _py)
             if _at_tile or _arrived_here:
                 # Say it plainly: a silent goto->look left the model unaware
                 # its goto did nothing, so it kept re-issuing it. If the target
@@ -3715,7 +3722,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     + "Act on what is here (take/open/talk/read), or goto a "
                     "DIFFERENT place.")
                 _looked = session.get("looked_at_target")
-                if _looked == str(_tgt):
+                if _ng:
+                    # Say so (above), but don't swap in a look. A name that only
+                    # our map knows means nothing to the engine: stay put.
+                    if action.get("tx") is None and not _ex.get("found"):
+                        action = {"type": "wait", "_counted": True}
+                elif _looked == str(_tgt):
                     # Already looked here last turn too - this spot is examined;
                     # nothing more to learn. Nudge to move on to a new lead.
                     action = {"type": "look"}
@@ -3741,14 +3753,16 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             p = state.get("player") or {}
             if dx == 0 and dy == 0:
                 action = {"type": "wait"}
-                reason = "(guard) move with zero delta -> wait"
+                reason = f"{reason} [move by 0 -> stayed put]"
             elif p.get("tx") is not None:
                 action = {"type": "move",
                           "tx": int(p["tx"]) + dx, "ty": int(p["ty"]) + dy}
-                reason = f"(guard) move dx/dy -> tile ({action['tx']},{action['ty']})"
+                reason = f"{reason} [-> tile ({action['tx']},{action['ty']})]"
             else:
                 action = {"type": "move", "dir": _delta_to_dir(dx, dy)}
-                reason = f"(guard) move dx/dy -> dir {action['dir']}"
+                reason = f"{reason} [-> {action['dir']}]"
+            _orig_action = dict(action)    # same move, in the engine's terms
+            _orig_reason = reason
         # Conversation normalizer: while an NPC's answer menu is on screen, the
         # ONLY action the engine accepts is "answer" (by index or text). Some
         # models emit invented shapes ({"type":"say",...}, {"type":"talk",
@@ -3783,9 +3797,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                             if want in str(a).strip().lower():
                                 chosen = i
                                 break
-                if chosen is not None:
+                if chosen is not None and _ng:
+                    # It named an offered answer, just not as an index.
+                    action = {"type": "answer", "index": chosen}
+                    _orig_action = dict(action)
+                elif chosen is not None:
                     action = {"type": "answer", "index": chosen}
                     reason = f"(guard) coerced '{atype}' -> answer #{chosen} ({answers[chosen]})"
+                elif _ng:
+                    pass    # its own action goes through; the engine says why not
                 elif answers:
                     # Unknown/none matched: if the model was trying to leave
                     # (say/bye/leave/goto/move away), pick an exit option if one
@@ -3810,7 +3830,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # bottom step), and the model is AGAIN trying to move/goto the same way,
         # override with a committed explore AWAY so it can re-approach from a
         # different side or pursue the goal elsewhere.
-        if session.pop("force_explore_next", False):
+        if session.pop("force_explore_next", False) and not _ng:
             if isinstance(action, dict) and action.get("type") in ("move", "goto"):
                 action = _explore_far(state, session, True)
                 reason = "(guard) previous route impassable; exploring away to re-approach"
@@ -4205,7 +4225,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _recent = kb.action_view(3)
         _pp = state.get("player") or {}
         _here = (_pp.get("tx"), _pp.get("ty"))
-        if _recent and _recent[-1] == "looked around" and session.get("last_look_pos") == _here:
+        if (not _ng and _recent and _recent[-1] == "looked around"
+                and session.get("last_look_pos") == _here):
             action = _explore_far(state, session, session.get("stuck_count", 0) >= 3)
             reason = "(guard) already looked here; exploring instead of looking again"
         else:
@@ -4323,7 +4344,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # Ask before guessing: this silently answered the Mayor's map
             # question with "210" three times and lost the password.
             session["number_ignored"] = session.get("number_ignored", 0) + 1
-            if session["number_ignored"] <= 2:
+            if _ng or session["number_ignored"] <= 2:
                 session["last_bump"] = (
                     "A NUMBER is being asked for (see number_question). Your "
                     f"'{action.get('type') if isinstance(action, dict) else action}' "
@@ -4371,7 +4392,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         state["gump_open"] = False
     if state.get("gump_open") and not state.get("conversation_in_progress"):
         act_type = action.get("type") if isinstance(action, dict) else None
-        if act_type in ("take", "close", "equip"):
+        if _ng or act_type in ("take", "close", "equip"):
             pass  # let the model's own take/close/equip proceed
         else:
             session["gump_wait"] = session.get("gump_wait", 0) + 1
@@ -4423,7 +4444,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #   model re-engages a topic and we get stuck. While leaving: if choices are
     #   up, pick the bye/exit answer; if a text page is up, space past it; when
     #   in_progress goes false, clear the latch.
-    if session.get("leaving"):
+    if session.get("leaving") and not _ng:
         if not state.get("conversation_in_progress") or state.get("number_prompt"):
             session["leaving"] = False
         else:
@@ -4468,7 +4489,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     thorough player exhausts the dialogue tree. If the model picks a
     #     bye/leave answer but there are still useful unasked topics, redirect
     #     to ask one of them instead. Skip generic closers.
-    if (state.get("conversation_active") and answers
+    if (not _ng and state.get("conversation_active") and answers
             and isinstance(action, dict) and action.get("type") == "answer"
             and not session.get("leaving")):
         _ci = action.get("index")
@@ -4497,7 +4518,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #    But if it has stayed 'in progress' with no choices for many turns
     #    (a hung conversation), Escape out of it instead of pressing space
     #    forever - space isn't advancing it.
-    if state.get("conversation_in_progress") and not state.get("conversation_active"):
+    if _ng:
+        pass
+    elif state.get("conversation_in_progress") and not state.get("conversation_active"):
         cur_text = state.get("npc_text")
         if cur_text == session.get("stuck_convo_text"):
             session["stuck_convo_n"] = session.get("stuck_convo_n", 0) + 1
@@ -4775,7 +4798,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     talking to them first. New people can give quests, clues, items, or
     #     JOIN THE PARTY - too valuable to skip while tunnel-visioning a hinted
     #     goal. General behavior, not tied to any specific puzzle. -------------
-    if (isinstance(action, dict)
+    if (not _ng and isinstance(action, dict)
             and action.get("type") in ("move", "goto", "wait", "look")
             and not state.get("conversation_in_progress")
             and not state.get("gump_open")):
@@ -4803,7 +4826,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     conversation/gump/combat means it's idling. Redirect to a real action:
     #     pursue a quest lead, else explore. Legitimate waits (wait_until for
     #     night, combat) are excluded. --------------------------------------
-    if (isinstance(action, dict) and action.get("type") == "wait"
+    if (not _ng and isinstance(action, dict) and action.get("type") == "wait"
             and not state.get("conversation_in_progress")
             and not state.get("gump_open")
             and not state.get("in_combat")
@@ -4828,7 +4851,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     Also break the re-loot loop: if we already emptied the spot we're at,
     #     nudge the agent to move on. (search was removed; opening is deliberate
     #     now, so this is much simpler than the old search guard.) -------------
-    if (isinstance(action, dict) and action.get("type") in ("open", "loot")
+    if (not _ng and isinstance(action, dict) and action.get("type") in ("open", "loot")
             and not state.get("conversation_in_progress")):
         _pp = state.get("player") or {}
         _here = (_pp.get("tx"), _pp.get("ty"))
@@ -4884,7 +4907,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     This fixes "'key' is TOO FAR (7 tiles)" loops where the engine told the
     #     agent to goto the tile but it didn't follow through. General: any item,
     #     any quest. After repeated failures on the same item, give up on it.
-    if (isinstance(action, dict) and action.get("type") in ("take", "pickup")
+    if (not _ng and isinstance(action, dict) and action.get("type") in ("take", "pickup")
             and not state.get("conversation_in_progress")):
         _pn = (action.get("name") or "").lower()
         _pp = state.get("player") or {}
@@ -4940,7 +4963,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["open_fails"] = session.get("open_fails", 0) + 1
         else:
             session["open_fails"] = 0
-        if not _doors and session.get("open_fails", 0) >= 2:
+        if not _ng and not _doors and session.get("open_fails", 0) >= 2:
             session["open_fails"] = 0
             _exit_near = any(o.get("town_exit") for o in (state.get("objects") or []))
             if _exit_near:
@@ -4986,7 +5009,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # closed door '+' are not directly walkable (a closed door needs goto,
     # which opens it). If the model's move heads into a wall, pick the closest
     # walkable direction toward the same heading, else pathfind/turn.
-    if isinstance(action, dict) and action.get("type") == "move":
+    if not _ng and isinstance(action, dict) and action.get("type") == "move":
         grid = state.get("grid") or ""
         rows = grid.split("\n")
         if len(rows) >= 9 and rows[0] and len(rows[0]) >= 9:
@@ -5055,7 +5078,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     named-arrival guard misses it. Detect it directly: if recent turns are
     #     dominated by gotos confined to a small bounding box, stop navigating
     #     and COMMIT to investigating right here. -----------------------------
-    if (isinstance(action, dict) and action.get("type") == "goto"
+    if (not _ng and isinstance(action, dict) and action.get("type") == "goto"
             and not state.get("conversation_in_progress")):
         _pp = state.get("player") or {}
         _th = session.setdefault("thrash_pos", [])
@@ -5101,7 +5124,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
 
     # If the model asks to "goto" a named target that isn't visible but IS a
     # remembered place or NPC, resolve it to coordinates from the mental map.
-    if (isinstance(action, dict) and action.get("type") == "goto"
+    if (not _ng and isinstance(action, dict) and action.get("type") == "goto"
             and action.get("name") and "tx" not in action):
         nm = action["name"]
         nearby_names = {n.get("name") for n in (state.get("nearby") or [])}
@@ -5357,7 +5380,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 "(a person to ask, a place to explore). Your call.")
             # LAST-RESORT override only if it ignores the info repeatedly (hard
             # loop) - purely to prevent an infinite stall, not to steer content.
-            if n >= 4:
+            if n >= 4 and not _ng:
                 session["empty_magnet"] = 0
                 action = _explore_far(state, session, wedged)
                 reason = "(guard) stuck looping on an emptied body; forcing explore"
@@ -5384,7 +5407,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # targets the right elevation - the z-aware goto handles it now.)
         near_here = abs(tgt[0]-here[0]) + abs(tgt[1]-here[1]) <= 1
         last_was_goto = session.get("last_action_type") == "goto"
-        if near_here:
+        if _ng:
+            pass
+        elif near_here:
             # Target reached. If there's a SEARCHABLE container/body adjacent,
             # SEARCH it (the agent came here to investigate). Else if there's a
             # nearby DOOR, go THROUGH it (the loot is usually INSIDE the
@@ -5449,11 +5474,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         else:
             session["goto_stall"] = 0
 
-    # --no-guards: restore the model's OWN action, discarding any guard
-    # override this turn, to test raw model behavior. Runs BEFORE the talk
+    # --no-guards: the guards above don't run; this is the safety net that
+    # sends the model's OWN action even if one slips through. Runs BEFORE the talk
     # dispatch below, which otherwise let guards that turn an action into a
     # talk (greet-new-person, stuck-near-NPC) slip through.
-    if getattr(args, "no_guards", False) and isinstance(_orig_action, dict):
+    if _ng and isinstance(_orig_action, dict):
+        if (reason or "").startswith("(guard)"):
+            print(f"[{step:03d}] no-guards: undid {reason}")
+            reason = _orig_reason
         _ot = _orig_action.get("type")
         if _ot in _DRIVER_TOOLS:
             # The driver already handled this tool (its result shows next
@@ -6586,9 +6614,9 @@ def main() -> int:
     ap.add_argument("--delay", type=float, default=1.5, help="seconds between turns")
     ap.add_argument("--dry-run", action="store_true", help="skip Ollama; scripted moves")
     ap.add_argument("--no-guards", action="store_true",
-                    help="EXPERIMENT: neutralize guard overrides; let the raw model "
-                         "drive (keeps essential normalizers: conversation "
-                         "answer-coercion + the invalid-action safety net)")
+                    help="never replace the model's action. Only steps that carry "
+                         "out its own choice remain: names/offsets -> tiles, an "
+                         "answer given by its text, turning pages of speech")
     ap.add_argument("--show-thoughts", action="store_true", help="open the local LLM thinking window (tkinter)")
     ap.add_argument("--inspector", action="store_true",
                     help="serve the inspector over HTTP so a browser on another "
