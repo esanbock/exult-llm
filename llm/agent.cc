@@ -2460,6 +2460,24 @@ namespace LLM_agent {
 		}
 
 		if (type == "wait") {
+			// The party comes up to a waiting Avatar; by itself it only
+			// follows while the Avatar walks.
+			Main_actor* const me      = gwin->get_main_actor();
+			const bool        talking = gwin->get_usecode() && gwin->get_usecode()->in_usecode();
+			if (me && !talking && !gwin->in_combat() && !our_ship(gwin) && !me->is_moving()
+				&& me->get_schedule_type() == Schedule::follow_avatar) {
+				me->get_followers();
+				// That goes straight at the Avatar and ends at the first wall:
+				// whoever is far off looks for a way round.
+				Party_manager* const party = gwin->get_party_man();
+				for (int i = 0; i < party->get_count(); ++i) {
+					Actor* const npc = gwin->get_npc(party->get_member(i));
+					if (npc && npc->can_act() && npc->get_schedule_type() == Schedule::follow_avatar
+						&& npc->distance(me) > 10) {
+						npc->walk_path_to_tile(me->get_tile(), 100, 0, 3, 3);
+					}
+				}
+			}
 			return "{\"ok\":true,\"did\":\"wait\"}";
 		}
 

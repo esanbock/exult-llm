@@ -2208,8 +2208,10 @@ def _wait_for_stragglers(exult, trouble: dict, told: dict) -> bool:
     if any(k not in told and not k.startswith("lost ") for k in trouble):
         return False
     exult.act({"type": "stop"})
-    for _ in range(40):
+    for i in range(48):
         time.sleep(0.25)
+        if i % 8 == 1:
+            exult.act({"type": "wait"})     # calls them
         st = exult.observe()
         if st.get("held") or st.get("conversation_in_progress") or any(
                 k not in told and not k.startswith("lost ") for k in _trouble(st)):
