@@ -5546,6 +5546,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # "talk" is a top-level command, not an act() action.
     if isinstance(action, dict) and action.get("type") == "talk":
         tname = action.get("name", "")
+        _prev_npc = session.get("current_npc")
         if tname:
             kb.mark_talked(tname)
             session["current_npc"] = tname
@@ -5587,6 +5588,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # townsman marked as already spoken to.)
         if tname and not (isinstance(result, dict) and result.get("ok")):
             kb.unmark_talked(tname)
+            # Refused in the middle of another conversation: we are still with
+            # the first person (their topics were listed as the second's).
+            session["current_npc"] = _prev_npc or tname
     else:
         # If answering a dialogue choice, record which TOPIC branch we took for
         # the current NPC (builds the per-NPC dialogue tree of asked topics).
@@ -6729,6 +6733,7 @@ def main() -> int:
     args = ap.parse_args()
     global _ADVICE
     _ADVICE = (args.advice or ("off" if args.no_guards else "on")) == "on"
+    KnowledgeBase.ADVICE = _ADVICE
     print(f"[+] Driver guards {'off' if args.no_guards else 'on'}, advice {'on' if _ADVICE else 'off'}")
 
     # A plain `kill` (SIGTERM) must still run the normal shutdown - the final

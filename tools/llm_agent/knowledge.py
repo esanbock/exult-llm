@@ -31,6 +31,8 @@ def _slug(text: str) -> str:
 
 
 class KnowledgeBase:
+    ADVICE = True       # add tips to the log (the driver's --advice)
+
     def __init__(self) -> None:
         # id -> {id,title,status,priority,notes,depends_on:[ids]}
         self.quests: dict[str, dict] = {}
@@ -1400,7 +1402,9 @@ class KnowledgeBase:
             n = e.get("count", 1)
             if n <= 1:
                 return f"- you walked toward ({cx},{cy})"
-            prog = "" if e.get("progressed") else " making little progress (you're circling - try a NEW direction or a named destination)"
+            prog = "" if e.get("progressed") else " making little progress" + (
+                " (you're circling - try a NEW direction or a named destination)"
+                if self.ADVICE else "")
             return f"- you wandered around ({cx},{cy}) for {n} turns{prog}"
         # Prose narrative (not "[T##] move toward ..."): a machine-y log line
         # invited the model to echo it back verbatim as output. Keep the count

@@ -3958,6 +3958,20 @@ namespace LLM_agent {
 	// walked off (an NPC's schedule moves them) used to ack and then quietly
 	// fail, and the model "talked" to an absent Mayor 30+ times.
 	string talk_check(const string& name) {
+		// One conversation at a time. A talk sent during another one ran nested
+		// inside it and used up its answer choices; the first one then waited
+		// for an answer to an empty menu, with the game stopped for good.
+		if (Usecode_machine* uc = Game_window::get_instance()->get_usecode()) {
+			Conversation* conv = uc->get_conversation();
+			if (conv && (conv->get_num_faces_on_screen() > 0 || conv->is_npc_text_pending())) {
+				return "{\"ok\":false,\"error\":\"you are IN A CONVERSATION (the game is "
+					   "paused) - 'talk' does nothing here.\",\"in_conversation\":true}";
+			}
+			if (uc->in_usecode()) {
+				return "{\"ok\":false,\"error\":\"something else is still going on in the "
+					   "game (a map, a sign or a scene) - 'talk' does nothing yet.\"}";
+			}
+		}
 		if (talk_target(name)) {
 			return string();
 		}
