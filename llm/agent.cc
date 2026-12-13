@@ -32,6 +32,7 @@
 #include "actors.h"
 #include "schedule.h"
 #include "gameclk.h"
+#include "exult.h"
 #include "game.h"
 #include "gamewin.h"
 #include "ucmachine.h"
@@ -1659,10 +1660,22 @@ namespace LLM_agent {
 		// silently no-op'ing (which left it stuck with no feedback). Allowed
 		// while talking: answer/continue/dismiss/set_number, plus harmless
 		// wait and read-only/meta tools that don't move the world.
+		if (g_llm_map_open && type == "dismiss") {
+			type = "close";
+		}
 		if (g_llm_map_open && type != "close" && type != "wait" && type != "save"
 			&& type != "screenshot" && type != "play_music") {
 			return "{\"ok\":false,\"error\":\"you are holding your map open - "
 				   "'close' it first\",\"map_open\":true}";
+		}
+		// One of the game's own menus (options, save/load) holds everything up
+		// until it is closed. A number slider is such a window too, and has its
+		// own action.
+		Gump_manager* const gumps     = gwin->get_gump_man();
+		const bool          menu_open = gumps && gumps->modal_gump_mode() && !Slider_gump::get_active();
+		if (menu_open && type != "close" && type != "dismiss" && type != "wait" && type != "screenshot") {
+			return "{\"ok\":false,\"error\":\"one of the game's own menus is open in front "
+				   "of you - 'close' it first\"}";
 		}
 		// Knocked out, asleep or paralyzed, the Avatar can do nothing: the
 		// game ignores a player's clicks then, so it ignores these too.
@@ -1798,6 +1811,13 @@ namespace LLM_agent {
 			return "{\"ok\":true,\"did\":\"continue\"}";
 		}
 		if (type == "dismiss") {
+			// Only where something waits for it: with nothing open, Escape brings
+			// up the game's own menu, Quit and all, and everything stops there.
+			const bool talking = gwin->get_usecode() && gwin->get_usecode()->in_usecode();
+			if (!menu_open && !g_waiting_for_click && !talking && !Slider_gump::get_active()
+				&& !(gumps && gumps->showing_gumps(true))) {
+				return "{\"ok\":false,\"error\":\"nothing is open to dismiss\"}";
+			}
 			push_key(keycode_for("escape"));
 			return "{\"ok\":true,\"did\":\"dismiss\"}";
 		}
@@ -2053,6 +2073,10 @@ namespace LLM_agent {
 				ev.button.down = false;
 				SDL_PushEvent(&ev);
 				return "{\"ok\":true,\"did\":\"close\",\"closed\":\"map\"}";
+			}
+			if (menu_open) {
+				push_key(keycode_for("escape"));
+				return "{\"ok\":true,\"did\":\"close\",\"closed\":\"game menu\"}";
 			}
 			Gump_manager* gm = gwin->get_gump_man();
 			if (gm && gm->showing_gumps(true)) {

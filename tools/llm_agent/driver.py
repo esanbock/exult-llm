@@ -4513,7 +4513,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     or close it, but if it dithers (or does anything else), auto-loot the
     #     remaining contents then close so it never gets stuck at an open bag.
     if (state.get("map_open") and isinstance(action, dict)
-            and action.get("type") not in ("close", "wait", "screenshot")):
+            and action.get("type") not in ("close", "dismiss", "wait", "screenshot")):
         # The map is up until put away, and nothing else can be done with it
         # in your hands: fold it, then do what was asked.
         try:
@@ -4530,7 +4530,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # Close the window and let its own action run normally (take/loot
         # reach into a nearby container by name; no window needed).
         try:
-            exult.act({"type": "close"})
+            _cl = exult.act({"type": "close"})
+            if isinstance(_cl, dict) and _cl.get("closed"):
+                time.sleep(0.4)    # closed by a key press: give it a moment
         except Exception:
             pass
         print(f"[{step:03d}] container window was open: closed it before "
