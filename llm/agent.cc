@@ -2283,6 +2283,34 @@ namespace LLM_agent {
 		}
 		os << ']';
 
+		// Music started lately: a player hears it change. The names are the
+		// engine's own (Combat_song); other tracks only have a number.
+		os << ',' << "\"music\":[";
+		{
+			static const std::map<int, const char*> songs{
+					{ 9,   "battle over"},
+                    {10,        "danger"},
+                    {11,      "attacked"},
+                    {12,      "attacked"},
+					{15,       "victory"},
+                    {16,      "run away"},
+                    {18, "hidden danger"}
+            };
+			bool mfirst = true;
+			for (const auto& m : MyMidiPlayer::get_track_log()) {
+				const char* name = "";
+				for (const auto& s : songs) {
+					if (Audio::game_music(s.first) == m.num) {
+						name = s.second;
+					}
+				}
+				os << (mfirst ? "" : ",") << '{' << json_int("seq", m.seq) << ',' << json_int("track", m.num) << ','
+				   << json_str("name", name) << ',' << json_int("tx", m.tx) << ',' << json_int("ty", m.ty) << '}';
+				mfirst = false;
+			}
+		}
+		os << ']';
+
 		// In-game NOTEBOOK: the game's own quest journal (auto-populated as the
 		// story advances when autonotes is on). A human player re-reads this;
 		// surface it so the agent has the canonical record of plot progress.

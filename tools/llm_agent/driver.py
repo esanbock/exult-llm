@@ -363,6 +363,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
                                 without a formal conversation ({who, said}), e.g.
                                 a cat's "Meeow" or a townsperson's remark.[[tip]] Notice
                                 these - they can be hints or reactions.[[/tip]]
+  music_changed (list)        - music that started since your last turn: track
+                                number, the engine's name for it if it has one,
+                                and where you stood
   answers (list[string])      - the reply choices you may pick (only when
                                 conversation_active is true)
   not_yet_asked_this_npc (list) - topics this character can discuss that you have
@@ -1360,6 +1363,19 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         if session.get("blows_unshown"):
             state["fight"] = _tell_blows(session["blows_unshown"],
                                          (state.get("player") or {}).get("name"))
+    # Music that started since the last turn: the bare change, nothing read into it.
+    _music = state.pop("music", None)
+    if _music is not None and session is not None:
+        _last = max([m.get("seq", 0) for m in _music], default=0)
+        _upto = session.get("music_upto")
+        session["music_upto"] = _last
+        if _upto is not None and _upto <= _last:
+            session.setdefault("music_unshown", []).extend(
+                f"track {m.get('track')}" + (f" ({m['name']})" if m.get("name") else "")
+                + f" began at ({m.get('tx')},{m.get('ty')})"
+                for m in _music if m.get("seq", 0) > _upto)
+        if session.get("music_unshown"):
+            state["music_changed"] = session["music_unshown"][-6:]
     # What was said while no prompt went out (a page of speech clicked through).
     heard = []
     for a in ((session or {}).get("heard_unshown") or []) + (state.get("ambient_speech") or []):
@@ -1586,6 +1602,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         "poisoned": _who_is_poisoned(state),
         "enemies": state.get("enemies") or None,
         "fight": state.get("fight") or None,
+        "music_changed": state.get("music_changed") or None,
         "health_changed": state.get("health_changed") or None,
         "player": {
             "tx": p.get("tx"), "ty": p.get("ty"), "tz": p.get("tz", 0),
@@ -3993,8 +4010,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _user = summarize_state(state, kb, session.pop("last_look", ""), alert, squeeze)
         session.pop("heard_unshown", None)     # told now
         session.pop("blows_unshown", None)
+        session.pop("music_unshown", None)
         session.update(session.pop("_tell", None) or {})
-        for _k in ("enemies", "health_changed"):
+        for _k in ("music_changed", "enemies", "health_changed"):
             if state.get(_k):
                 print(f"[{step:03d}] {_k}: " + "; ".join(state[_k]))
         for _b in state.get("fight") or []:

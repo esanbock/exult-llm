@@ -173,14 +173,18 @@ void Combat_schedule::danger_music() {
 
 	// Check if any combat music is currently playing
 	bool is_combat_music_playing
-			= (current_track == CSBattle_Over || current_track == CSDanger || current_track == CSAttacked1
-			   || current_track == CSAttacked2 || current_track == CSVictory || current_track == CSRun_Away
-			   || current_track == CSAvatar_died || current_track == CSHidden_Danger);
+			= (current_track == Audio::game_music(9) || current_track == Audio::game_music(10)
+			   || current_track == Audio::game_music(11) || current_track == Audio::game_music(12)
+			   || current_track == Audio::game_music(15) || current_track == Audio::game_music(16)
+			   || current_track == Audio::game_music(17) || current_track == Audio::game_music(18));
 
 	if (nearby_hostile && !is_combat_music_playing) {
 		// Hostiles nearby but not playing danger music
 		start_music_combat(CSDanger, false);
-	} else if (!nearby_hostile && (current_track == CSDanger || current_track == CSAttacked1 || current_track == CSAttacked2)) {
+	} else if (
+			!nearby_hostile
+			&& (current_track == Audio::game_music(10) || current_track == Audio::game_music(11)
+				|| current_track == Audio::game_music(12))) {
 		// Escaped hostiles - switch to hidden danger
 		start_music_combat(CSHidden_Danger, false);
 	}
@@ -1373,7 +1377,7 @@ bool Combat_schedule::attack_target(
 		Actor* target_actor = target->as_actor();
 		if (target == gwin->get_main_actor() || (target_actor != nullptr && target_actor->is_in_party())) {
 			MyMidiPlayer* player = Audio::get_ptr()->get_midi();
-			if (player && player->get_current_track() == CSDanger) {
+			if (player && player->get_current_track() == Audio::game_music(10)) {
 				start_music_combat(CSAttacked1, false);
 			}
 		}

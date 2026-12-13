@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "LowLevelMidiDriver.h"
 #include "MidiDriver.h"
 #include "OggAudioSample.h"
+#include "actors.h"
 #include "conv.h"
 #include "convmusic.h"
 #include "data/exult_flx.h"
@@ -114,6 +115,28 @@ std::unique_ptr<IDataSource> open_music_flex(const std::string& flex, int num) {
 	}
 }
 
+static std::deque<MyMidiPlayer::Track_start> track_log;
+
+const std::deque<MyMidiPlayer::Track_start>& MyMidiPlayer::get_track_log() {
+	return track_log;
+}
+
+void MyMidiPlayer::note_track(int num) {
+	static int  seq  = 0;
+	static int  last = -1;
+	auto*       gwin = Game_window::get_instance();
+	Main_actor* ava  = gwin ? gwin->get_main_actor() : nullptr;
+	if (!ava || (num == last && gwin->is_background_track(num))) {
+		return;
+	}
+	last               = num;
+	const Tile_coord t = ava->get_tile();
+	track_log.push_back({++seq, num, t.tx, t.ty});
+	if (track_log.size() > 16) {
+		track_log.pop_front();
+	}
+}
+
 bool MyMidiPlayer::start_music(int num, bool repeat, ForceType force, std::string flex) {
 	// Check output for no output device
 	if (force == Force_None && (!ogg_enabled) && !midi_driver && !init_device(true)) {
@@ -157,6 +180,9 @@ bool MyMidiPlayer::start_music(int num, bool repeat, ForceType force, std::strin
 
 	current_track = num;
 	repeating     = repeat;
+	if (flex == MAINMUS) {
+		note_track(num);
+	}
 
 	// OGG Handling
 	if (ogg_enabled && force != Force_Midi) {

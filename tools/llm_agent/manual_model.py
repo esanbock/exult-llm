@@ -140,7 +140,7 @@ def show(p, keys=(), full=False, system=False):
           f"{v.get('time_of_day')} h{v.get('hour')}  combat={v.get('in_combat')}  "
           f"conv={v.get('conversation_in_progress')}/{v.get('conversation_active')}  "
           f"no-progress {v.get('turns_since_progress')}")
-    for k in ("enemies", "fight", "health_changed"):
+    for k in ("music_changed", "enemies", "fight", "health_changed"):
         for b in v.get(k) or []:
             print(k.upper().replace("HEALTH_CHANGED", "HEALTH") + ":", b)
     if v.get("under_sail"):

@@ -25,6 +25,7 @@
 #include "exult_constants.h"
 #include "fnames.h"
 
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,17 @@ public:
 	bool start_music(int num, bool repeat = false, ForceType force = Force_None, std::string flex = MAINMUS);
 	bool start_music(std::string fname, int num, bool repeat = false, ForceType force = Force_None);
 	void stop_music(bool quitting = false);
+
+	// Music started lately, oldest first, and where the Avatar stood. The same
+	// background track starting over is not noted.
+	struct Track_start {
+		int seq;
+		int num;
+		int tx;
+		int ty;
+	};
+
+	static const std::deque<Track_start>& get_track_log();
 
 	bool is_track_playing(int num);
 	int  get_current_track() const;
@@ -140,6 +152,8 @@ public:
 	}
 
 private:
+	static void note_track(int num);
+
 	bool repeating     = false;
 	int  current_track = -1;
 
