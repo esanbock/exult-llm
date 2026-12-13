@@ -2265,14 +2265,14 @@ class KnowledgeBase:
                     row.append(land if land in self.LAND else "." if sv["walk"][k] == "1" else ":")
             grid.append(row)
 
-        def put(x, y, ch, over=True):
+        def put(x, y, ch, on=None):     # "on": only over these
             if 0 <= x - left < across and 0 <= y - top < down:
-                if over or grid[y - top][x - left] in ".: ":
+                if on is None or grid[y - top][x - left] in on:
                     grid[y - top][x - left] = ch
                 return True
             return False
         for x, y in win["walked"]:
-            put(x, y, "+", over=not sv)
+            put(x, y, "+", ".: " if sv else None)
         named = []
         for r in self.buildings.values() if region == "world" else []:
             if self.is_not_a_building(r):
@@ -2280,7 +2280,8 @@ class KnowledgeBase:
             inside = False
             for x in range(r["x0"] // c, r["x1"] // c + 1):
                 for y in range(r["y0"] // c, r["y1"] // c + 1):
-                    inside = put(x, y, "#" if r.get("visited") else "?") or inside
+                    # A cave was noted as one great building: leave its rock be.
+                    inside = put(x, y, "#" if r.get("visited") else "?", ".:- +" if sv else None) or inside
             if inside and (r.get("sign") or not r.get("visited")):
                 named.append(f"{r['id']} {r.get('sign') or r.get('looks_like') or 'building'}"
                              f" ({(r['x0'] + r['x1']) // 2},{(r['y0'] + r['y1']) // 2})"
