@@ -3668,6 +3668,31 @@ namespace LLM_agent {
 			}
 			const std::string nm = found->get_name();
 			Game_object_shared keep;
+			// Some of a pile (coins for a bet): split it, as the slider does.
+			long some = 0;
+			if (type == "drop" && get_int(action_json, "count", some) && some > 0) {
+				const int have = found->get_quantity();
+				if (some > have) {
+					return "{\"ok\":false,\"error\":\"there are only " + std::to_string(have) + " in that pile\"}";
+				}
+				if (some < have) {
+					Game_object_shared part
+							= gwin->get_map()->create_ireg_object(found->get_shapenum(), found->get_framenum());
+					part->set_flag(Obj_flags::okay_to_take);
+					if (some > 1) {
+						part->modify_quantity(static_cast<int>(some) - 1);
+					}
+					const std::string pnm = part->get_name();
+					part->set_invalid();
+					part->move(spot.tx, spot.ty, spot.tz);
+					found->modify_quantity(-static_cast<int>(some));
+					gwin->get_map()
+							->get_chunk(spot.tx / c_tiles_per_chunk, spot.ty / c_tiles_per_chunk)
+							->activate_eggs(part.get(), spot.tx, spot.ty, spot.tz, spot.tx, spot.ty);
+					return "{\"ok\":true,\"did\":\"drop\",\"item\":\"" + json_escape(pnm) + "\"," + json_int("tx", spot.tx) + ','
+						   + json_int("ty", spot.ty) + "}";
+				}
+			}
 			found->remove_this(&keep);   // detach (also un-readies if worn)
 			if (type == "unequip") {
 				// Put it back into the pack rather than the ground.

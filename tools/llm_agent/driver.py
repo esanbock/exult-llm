@@ -505,7 +505,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             optional "who":"<companion>" = something they wear.
   drop    - Put a carried/worn item down at your feet, or on a spot in reach.
             params: {"name":"<item>"}; optional "tx","ty" = the tile to lay it
-            on, "from":"<companion>" = something of theirs.
+            on, "from":"<companion>" = something of theirs, "count":N = only
+            that many of a pile (coins).
   look    - Detailed description of your surroundings (people, ground items,
             doors, terrain). params: none.[[tip]] Use on entering a new area.[[/tip]]
   map     - The country around you as you remember it: where you have walked, what
