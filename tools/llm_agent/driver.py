@@ -1257,8 +1257,9 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
             if not nm or not isinstance(num, int) or num <= 0:
                 continue
             old = ids.get(str(num))
-            # generic role (lower-case) -> proper name: they told us who they are
-            if (old and old != nm and old[:1].islower() and nm[:1].isupper()
+            # Same number, same person, so a new proper name is theirs: they told
+            # us who they are ("shopkeeper" -> Owen, "Frank the Fox" -> Frank).
+            if (old and old != nm and nm[:1].isupper()
                     and (kb.npcs.get(old) or {}).get("times_talked", 0) > 0):
                 kb.merge_npc(old, nm)
                 if session is not None and session.get("current_npc") == old:
