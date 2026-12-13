@@ -4683,14 +4683,30 @@ namespace LLM_agent {
 			}
 			// Double-click activation: runs the object's usecode (fill bucket,
 			// toggle gate, read sextant, board carriage/boat, etc.).
+			// Something standing in the world: say where it is, and whether it
+			// looks or lies different afterwards (a hidden door that swings
+			// open), as the player sees at once.
+			const bool             in_world = !best->get_owner();
+			const Tile_coord       was      = best->get_tile();
+			const int              was_shape = best->get_shapenum();
+			const int              was_frame = best->get_framenum();
+			const Game_object_weak still     = weak_from_obj(best);
 			best->activate(Usecode_machine::double_click);
+			std::string seen;
+			if (in_world) {
+				seen = "," + json_int("tx", was.tx) + "," + json_int("ty", was.ty);
+				const Game_object_shared now = still.lock();
+				const bool changed = !now || now->get_owner() || now->get_shapenum() != was_shape
+									 || now->get_framenum() != was_frame || now->get_tile() != was;
+				seen += "," + json_bool("changed", changed);
+			}
 			// Not consumed (the item never asked for a click): clear it so it
 			// can't answer some later, unrelated click.
 			if (ucm && ucm->get_intercept_click_on_item() == target) {
 				ucm->intercept_click_on_item(nullptr);
 			}
 			return "{\"ok\":true,\"did\":\"use\"," + json_str("object", nm) + ","
-				   + json_str("on", target->get_name()) + "}";
+				   + json_str("on", target->get_name()) + seen + "}";
 		}
 
 		if (type == "give") {
