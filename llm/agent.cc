@@ -2441,7 +2441,7 @@ namespace LLM_agent {
 		// game ignores a player's clicks then, so it ignores these too.
 		{
 			static const std::set<string> body{
-					"attack",  "equip", "unequip", "feed",   "heal",    "loot",
+					"attack",  "equip", "unequip", "heal",    "loot",
 					"read",    "take",  "pickup",  "drop",   "goto",    "move",
 					"open",    "use",   "unlock",  "use_key", "give",   "descend"};
 			Actor* const me = gwin->get_main_actor();
@@ -3089,46 +3089,6 @@ namespace LLM_agent {
 			int p[1] = {-1};
 			ActionStats(p);
 			return "{\"ok\":true,\"did\":\"stats\"}";
-		}
-
-		if (type == "feed") {
-			// Restore food level directly (no usecode / no blocking).  Feeds
-			// the whole party by default; the avatar only if "avatar_only".
-			Actor* av = gwin->get_main_actor();
-			if (!av) {
-				return "{\"ok\":false,\"error\":\"no avatar\"}";
-			}
-			long level = 30;    // U7 food level maxes out around 30.
-			get_int(action_json, "level", level);
-			if (level < 0) {
-				level = 0;
-			}
-			if (level > 30) {
-				level = 30;
-			}
-			bool avatar_only = false;
-			{
-				string tmp;
-				if (get_string(action_json, "avatar_only", tmp)) {
-					avatar_only = (tmp == "true" || tmp == "1");
-				}
-			}
-			int fed = 0;
-			av->set_property(static_cast<int>(Actor::food_level), static_cast<int>(level));
-			fed = 1;
-			if (!avatar_only) {
-				Party_manager* pm  = gwin->get_party_man();
-				const int      cnt = pm ? pm->get_count() : 0;
-				for (int i = 0; i < cnt; ++i) {
-					Actor* member = gwin->get_npc(pm->get_member(i));
-					if (member && !member->is_dead()) {
-						member->set_property(static_cast<int>(Actor::food_level), static_cast<int>(level));
-						++fed;
-					}
-				}
-			}
-			return "{\"ok\":true,\"did\":\"feed\"," + json_int("level", level) + ","
-				   + json_int("count", fed) + "}";
 		}
 
 		if (type == "heal") {

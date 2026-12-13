@@ -255,8 +255,8 @@ how you *eat*: `use` a food item), `read`, `unlock`/`use_key`. Combat: `attack`,
 `dismiss`. Party/inventory: `inventory` (yours + each party member's), `give`
 (to an NPC **or a party member** — transfer/feed a companion), `equip`,
 `unequip`, `drop`. Journal (persist across turns): `add_quest`, `update_quest`,
-`note_npc`, `add_topic`. Misc: `wait`, `wait_until`, `feed` (emergency refill
-only), `play_music`, `save`, `stats`, `screenshot`.
+`note_npc`, `add_topic`. Misc: `wait`, `wait_until`,
+`play_music`, `save`, `stats`, `screenshot`.
 
 Note: there is **no generic `search`** — investigation is deliberate: `open` a
 specific thing, then `take`/`loot`.

@@ -138,8 +138,7 @@ def show(p, keys=(), full=False, system=False):
     print(f"turn {v.get('turn')}  pos ({pl.get('tx')},{pl.get('ty')},{pl.get('tz')})  "
           f"hp {pl.get('hp')}/{pl.get('max_hp')}  gold {pl.get('gold')}  food {pl.get('food')}  "
           f"{v.get('time_of_day')} h{v.get('hour')}  combat={v.get('in_combat')}  "
-          f"conv={v.get('conversation_in_progress')}/{v.get('conversation_active')}  "
-          f"no-progress {v.get('turns_since_progress')}")
+          f"conv={v.get('conversation_in_progress')}/{v.get('conversation_active')}")
     for k in ("music_changed", "enemies", "fight", "health_changed"):
         for b in v.get(k) or []:
             print(k.upper().replace("HEALTH_CHANGED", "HEALTH") + ":", b)
@@ -184,7 +183,7 @@ def show(p, keys=(), full=False, system=False):
         for line in al[-4:]:
             print("   ", line)
     rest = [k for k in v if k not in _SHOW and k not in keys and k not in (
-        "player", "turn", "turns_since_progress", "time_of_day", "hour", "is_night",
+        "player", "turn", "time_of_day", "hour", "is_night",
         "in_combat", "conversation_in_progress", "conversation_active", "quests",
         "story_so_far", "action_log")]
     print("other keys:", ", ".join(f"{k}[{len(json.dumps(v[k]))}]" for k in rest))
