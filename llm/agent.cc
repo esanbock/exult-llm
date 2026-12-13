@@ -2508,20 +2508,28 @@ namespace LLM_agent {
 			// midnight, people change what they are doing, wounds mend and the
 			// party gets hungry. (Setting the hour alone sent the clock BACK
 			// when the target was tomorrow.)
+			// Nobody sits and starves: the wait ends when one of us gets very
+			// hungry, so there is a chance to eat.
 			clk->set_minute(0);
-			for (int i = 0; i < advance; i++) {
+			std::string famished;
+			int         passed = 0;
+			while (passed < advance && famished.empty()) {
 				clk->increment(60);
+				passed++;
 				gwin->mend_npcs();
 				Actor*    party[16];
 				const int cnt = gwin->get_party(party, 1);
 				for (int j = 0; j < cnt; j++) {
 					party[j]->use_food();
+					if (party[j]->get_property(Actor::food_level) <= 4) {
+						famished += (famished.empty() ? "" : ", ")
+									+ (party[j] == gwin->get_main_actor() ? std::string("you") : person_name(party[j]));
+					}
 				}
 			}
 			clk->set_palette();    // refresh day/night lighting
-			return std::string("{\"ok\":true,\"did\":\"wait_until\",")
-				   + json_int("hour", static_cast<int>(target)) + ","
-				   + json_int("advanced_hours", advance) + "}";
+			return std::string("{\"ok\":true,\"did\":\"wait_until\",") + json_int("hour", clk->get_hour()) + ","
+				   + json_int("advanced_hours", passed) + (famished.empty() ? "" : "," + json_str("famished", famished)) + "}";
 		}
 
 		if (type == "save") {
@@ -3679,9 +3687,7 @@ namespace LLM_agent {
 					Game_object_shared part
 							= gwin->get_map()->create_ireg_object(found->get_shapenum(), found->get_framenum());
 					part->set_flag(Obj_flags::okay_to_take);
-					if (some > 1) {
-						part->modify_quantity(static_cast<int>(some) - 1);
-					}
+					part->modify_quantity(static_cast<int>(some) - 1);    // Also picks its look.
 					const std::string pnm = part->get_name();
 					part->set_invalid();
 					part->move(spot.tx, spot.ty, spot.tz);

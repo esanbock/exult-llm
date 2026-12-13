@@ -575,7 +575,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             also auto-saves periodically; you rarely need this.)
   wait    - Do nothing this turn. params: none. NOT valid during a conversation
             (when answer choices are shown) - use "answer"/"continue" instead.
-  wait_until - Pass time until a target hour (0-23), e.g. wait for morning so
+  wait_until - Pass time until a target hour (0-23); ends early if one of us
+            gets very hungry. E.g. wait for morning so
             sleeping NPCs wake. params: {"hour": 7} (default 7 = morning).[[tip]] Use
             this when the people you need are "sleeping" and it is night.[[/tip]]
 
@@ -6282,6 +6283,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # exploration next turn via a flag the top-of-turn logic can honor.
         session["force_explore_next"] = True
         print(f"[{step:03d}] blocked-breaker: route impassable; abandon target")
+    if isinstance(result, dict) and result.get("famished"):
+        session["last_bump"] = (f"You stopped waiting at {result.get('hour')}h: VERY HUNGRY: "
+                                f"{result['famished']}. Eat first (use a food, \"on\" = who).")
     # Track FAILED pickups so we don't retry the same un-takeable item over and
     # over (tongs x4 etc). Key by item name; after a couple of failures, tell
     # the agent to stop trying that item.
