@@ -209,6 +209,12 @@ bool Usecode_internal::call_function(int funcid, int eventid, Game_object* calle
 		}
 	}
 
+	// The Black Gate runs this one when a spell comes to nothing (a puff and
+	// a sound): remember it, for the LLM agent bridge.
+	if (funcid == 0x606 && GAME_BG && caller && caller->as_actor()) {
+		gwin->get_effects()->note_blow(caller, caller, 0, "fizzled");
+	}
+
 	int depth;
 	int oldstack;
 	int chain;

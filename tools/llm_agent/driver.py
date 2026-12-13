@@ -315,7 +315,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
                                 what you're doing ISN'T working - change strategy.[[/tip]]
   enemies                     - hostile creatures in sight, nearest first: how far,
                                 whether they came closer, whom they are attacking.
-  fight                       - blows struck near you since your last turn: who hit
+  fight                       - blows struck near you since your last turn (and
+                                spells that failed): who hit
                                 whom, for how much, and who was killed by whom.
   health_changed              - whose health changed since your last turn.
   wounded                     - everyone in the party below full health, worst first.
@@ -1204,8 +1205,12 @@ def _tell_blows(blows: list, me=None) -> list:
     killed them". Several of one name can't be told apart, so they are counted."""
     def nm(n):
         return "you" if n and n in (me, "Avatar") else n
-    told = {}
+    told, out = {}, []
     for b in blows:
+        if b.get("result") == "fizzled":
+            who = nm(b.get("who") or "someone")
+            out.append(("YOUR" if who == "you" else who + "'s") + " SPELL FAILED: nothing came of it")
+            continue
         k = (nm(b.get("who") or ""), nm(b.get("whom") or "someone"))
         t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0,
                                 "missed": 0, "stopped": 0})
@@ -1213,7 +1218,6 @@ def _tell_blows(blows: list, me=None) -> list:
         t["points"] += max(0, b.get("points", 0))
         if b.get("result") in t:
             t[b["result"]] += 1
-    out = []
     for (who, whom), t in told.items():
         bits = []
         if t["n"]:
