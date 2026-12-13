@@ -2073,6 +2073,12 @@ def parse_reply(text: str) -> tuple[str, dict]:
             and not action.get("dir")
             and action.get("tx") is None and action.get("ty") is None):
         action["type"] = "goto"
+    # Field alias: "give" names its item "item", the other item actions use
+    # "name". {"type":"use","item":"beef"} reached the engine without a name and
+    # silently used the floor instead.
+    if (action.get("type") in ("use", "take", "pickup", "drop", "equip", "read")
+            and action.get("item") and not action.get("name")):
+        action["name"] = action.pop("item")
     return (reason, action)
 
 
@@ -5958,12 +5964,32 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _f0 = (state.get("player") or {}).get("food")
                 _eating = any(w in (reason or "").lower()
                               for w in ("eat", "food", "starv", "hungry"))
+                # Feeding a companion fills THEIR food, not ours. Judging it by
+                # our own level said "it isn't food" after Spark ate the beef.
+                _on = str(action.get("on") or "").lower().strip()
+                _eater = next((str(m.get("name")) for m in (state.get("party_members") or [])
+                               if _on and _on in str(m.get("name") or "").lower()), None)
+
+                def _food_of(_st):
+                    if _eater is None:
+                        return (_st.get("player") or {}).get("food")
+                    return next((m.get("food") for m in (_st.get("party_members") or [])
+                                 if str(m.get("name")) == _eater), None)
+                _f0 = _food_of(state)
+                if _eater is not None:
+                    _eating = any(w in str(result.get("object") or "").lower()
+                                  for w in _FOOD_WORDS)
                 if _eating and _f0 is not None:
                     try:
-                        _f1 = (exult.observe().get("player") or {}).get("food")
+                        _f1 = _food_of(exult.observe())
                     except Exception:
                         _f1 = None
-                    if _f1 is not None and _f1 <= _f0:
+                    if _eater is not None:
+                        if _f1 is not None and _f1 > _f0:
+                            outcome += f" (fed {_eater}, food {_f0}->{_f1})"
+                        elif _f1 is not None:
+                            outcome += f" ({_eater}'s food did not go up)"
+                    elif _f1 is not None and _f1 <= _f0:
                         outcome += " (did NOT feed you)"
                         session["last_bump"] = (
                             f"Using the {result.get('object', detail)} did NOT feed "
