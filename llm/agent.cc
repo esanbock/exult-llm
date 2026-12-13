@@ -61,6 +61,11 @@
 #include "Audio.h"
 #include "items.h"
 #include "shapeid.h"
+#include "U7obj.h"
+#include "fnames.h"
+#include "ibuf8.h"
+#include "palette.h"
+#include "vgafile.h"
 
 #include <SDL3/SDL.h>
 
@@ -4060,20 +4065,29 @@ namespace LLM_agent {
 			// then chooses to "take <item>" or "loot".
 			std::string items;
 			int n = 0;
+			std::vector<std::pair<std::string, int>> kinds;
 			if (Container_game_object* cont = best->as_container()) {
 				Game_object_vector contents;
 				cont->get_objects(contents, c_any_shapenum, c_any_qual, c_any_framenum);
 				for (Game_object* it : contents) {
 					if (!it) { continue; }
-					// Quoted JSON strings, at most 20 (count still covers all).
-					// They were unquoted: any non-empty container produced
-					// invalid JSON, so the agent never saw inside one.
-					if (n < 20) {
-						if (n) { items += ","; }
-						items += "\"" + json_escape(it->get_name()) + "\"";
+					// Same things counted together, in the order found: the
+					// ship's hold has 35 things of a dozen kinds.
+					const std::string name = it->get_name();
+					const auto same = std::find_if(kinds.begin(), kinds.end(), [&name](const auto& k) {
+						return k.first == name;
+					});
+					if (same != kinds.end()) {
+						++same->second;
+					} else {
+						kinds.emplace_back(name, 1);
 					}
 					++n;
 				}
+			}
+			for (size_t i = 0; i < kinds.size() && i < 30; ++i) {
+				items += (i ? ",\"" : "\"") + json_escape(kinds[i].first)
+						 + (kinds[i].second > 1 ? " x" + std::to_string(kinds[i].second) : "") + "\"";
 			}
 			return "{\"ok\":true,\"did\":\"open\",\"target\":\"" + json_escape(onm)
 				   + "\",\"kind\":\"container\",\"contents\":[" + items
@@ -5369,6 +5383,72 @@ namespace LLM_agent {
 	}
 
 }    // namespace LLM_agent
+
+// The main colour of a shape's picture in daylight, as one would call it.
+std::string LLM_agent_colour_of(int shapenum, int framenum) {
+	static std::map<std::pair<int, int>, std::string> known;
+	const auto                                        key   = std::make_pair(shapenum, framenum);
+	const auto                                        found = known.find(key);
+	if (found != known.end()) {
+		return found->second;
+	}
+	std::string& colour = known[key];
+	Shape_frame* frame  = ShapeID(shapenum, framenum).get_shape();
+	const U7multiobject pal_file(PALETTES_FLX, PATCH_PALETTES, PALETTE_DAY);
+	size_t              pal_len = 0;
+	const auto          pal     = pal_file.retrieve(pal_len);
+	if (!frame || !pal || pal_len < 768) {
+		return colour;
+	}
+	const int     w = frame->get_width();
+	const int     h = frame->get_height();
+	Image_buffer8 pic(w, h);
+	pic.fill8(255);
+	frame->paint_rle(&pic, frame->get_xleft(), frame->get_yabove());
+	std::map<std::string, double> weight;
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			const int at = pic.get_pixel8(x, y);
+			if (at == 255) {
+				continue;
+			}
+			const double r   = pal[at * 3] / 63.0;
+			const double g   = pal[at * 3 + 1] / 63.0;
+			const double b   = pal[at * 3 + 2] / 63.0;
+			const double hi  = std::max({r, g, b});
+			const double lo  = std::min({r, g, b});
+			const double sat = hi > 0 ? (hi - lo) / hi : 0;
+			if (hi < 0.2) {
+				weight["black"] += 0.3;
+			} else if (sat < 0.25) {
+				weight["white"] += 0.3 * hi;
+			} else {
+				double hue = hi == r ? (g - b) / (hi - lo) : hi == g ? 2 + (b - r) / (hi - lo) : 4 + (r - g) / (hi - lo);
+				hue        = hue < 0 ? hue * 60 + 360 : hue * 60;
+				weight[hue < 18 || hue >= 335 ? "red"
+					   : hue < 44             ? "orange"
+					   : hue < 70             ? "yellow"
+					   : hue < 165            ? "green"
+					   : hue < 255            ? "blue"
+											  : "purple"]
+						+= sat;
+			}
+		}
+	}
+	double most = 0;
+	for (const auto& one : weight) {
+		if (one.second > most) {
+			most   = one.second;
+			colour = one.first;
+		}
+	}
+	std::cout << "Colour of shape " << shapenum << " frame " << framenum << ": " << colour;
+	for (const auto& one : weight) {
+		std::cout << ' ' << one.first << ' ' << one.second;
+	}
+	std::cout << std::endl;
+	return colour;
+}
 
 // Global-scope shim so usecode (intrinsics.cc) can stash the most recent sign
 // text without needing the LLM_agent namespace.

@@ -2440,6 +2440,10 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
     if (action.get("type") in ("use", "take", "pickup", "drop", "equip", "read")
             and action.get("item") and not action.get("name")):
         action["name"] = action.pop("item")
+    # "torch x5" is how a container lists five of them.
+    for _nkey in ("name", "item"):
+        if isinstance(action.get(_nkey), str):
+            action[_nkey] = re.sub(r" x\d+$", "", action[_nkey])
     if action.get("type") == "answer" and not any(
             k in action for k in ("text", "index", "number")):
         for _akey in ("value", "answer", "option", "choice", "topic", "say", "name"):

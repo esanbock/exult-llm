@@ -41,6 +41,11 @@
 using std::strchr;
 using std::string;
 
+#ifdef USE_LLM_AGENT
+// Defined in llm/agent.cc: the main colour of a picture, or "".
+string LLM_agent_colour_of(int shapenum, int framenum);
+#endif
+
 /*
  *  For objects that can have a quantity, the name is in the format:
  *      %1/%2/%3/%4
@@ -222,5 +227,12 @@ string Game_object::get_name() const {
 	} else {
 		get_plural_name(name, quantity, display_name);
 	}
+#ifdef USE_LLM_AGENT
+	// A player tells potions apart by their colour.
+	if (display_name == "potion") {
+		const string colour = LLM_agent_colour_of(shnum, get_framenum());
+		return colour.empty() ? display_name : colour + " " + display_name;
+	}
+#endif
 	return display_name;
 }
