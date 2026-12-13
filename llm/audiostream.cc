@@ -23,6 +23,12 @@
 
 #ifdef _WIN32
 #	include "winpipe.h"
+
+#	include <condition_variable>
+#	include <deque>
+#	include <mutex>
+#	include <thread>
+#	include <vector>
 #else
 #	include <cerrno>
 #	include <fcntl.h>
@@ -43,7 +49,39 @@ namespace {
 	int    g_channels = 2;
 	string g_path;
 #ifdef _WIN32
-	LLM_agent::Win_pipe_writer g_pipe;    // Named-pipe server (Windows).
+	// The audio callback runs with the mixer's lock held, so it must never wait
+	// for the encoder: ffmpeg stops reading sound while it waits for the next
+	// picture, the main thread cannot draw that picture while it waits for the
+	// mixer's lock (to start a sound effect), and everything stands still. The
+	// callback only queues the sound; this thread feeds the pipe.
+	struct Audio_feeder {
+		LLM_agent::Win_pipe_writer             pipe;    // Named-pipe server.
+		std::mutex                             mtx;
+		std::condition_variable                ready;
+		std::deque<std::vector<unsigned char>> blocks;
+		size_t                                 queued = 0;    // Bytes in blocks.
+
+		void run() {
+			for (;;) {
+				std::vector<unsigned char> block;
+				{
+					std::unique_lock<std::mutex> lock(mtx);
+					ready.wait(lock, [this] {
+						return !blocks.empty();
+					});
+					block = std::move(blocks.front());
+					blocks.pop_front();
+					queued -= block.size();
+				}
+				// Whole blocks only: part of one would shift every sample after
+				// it. With no reader attached this returns at once.
+				pipe.write_all(block.data(), block.size(), INFINITE, false);
+			}
+		}
+	};
+
+	// Never freed: its thread runs until the process ends.
+	Audio_feeder* g_feeder = nullptr;
 #endif
 }    // namespace
 
@@ -55,11 +93,19 @@ namespace LLM_agent {
 		g_rate     = rate > 0 ? rate : 48000;
 		g_channels = channels > 0 ? channels : 2;
 		g_path     = Win_pipe_writer::pipe_name(fifo_path);
-		if (!g_pipe.create(g_path, 1024 * 1024)) {
+		if (g_feeder) {
+			g_enabled = true;    // already serving
+			return true;
+		}
+		auto* feeder = new Audio_feeder;
+		if (!feeder->pipe.create(g_path, 1024 * 1024)) {
 			cerr << "LLM audio stream: CreateNamedPipe(" << g_path
 				 << ") failed, error " << GetLastError() << endl;
+			delete feeder;
 			return false;
 		}
+		std::thread(&Audio_feeder::run, feeder).detach();
+		g_feeder  = feeder;
 		g_enabled = true;
 		cerr << "LLM audio stream: raw s16le PCM FIFO at " << g_path
 			 << " (named pipe, " << g_rate << " Hz, " << g_channels << " ch)"
@@ -127,10 +173,19 @@ namespace LLM_agent {
 		if (!g_enabled || !pcm || bytes == 0) {
 			return;
 		}
-		// Runs on the audio callback thread: wait at most ~40ms for a slow
-		// reader, then drop this block (like the FIFO path) but keep the
-		// reader attached; only a vanished reader resets the pipe.
-		g_pipe.write_all(pcm, bytes, 40, false);
+		// Audio callback thread: queue and return (see Audio_feeder). If the
+		// reader is more than ~5 seconds behind, drop this block.
+		const size_t limit = static_cast<size_t>(g_rate) * g_channels * 2 * 5;
+		const auto*  buf   = reinterpret_cast<const unsigned char*>(pcm);
+		{
+			const std::lock_guard<std::mutex> lock(g_feeder->mtx);
+			if (g_feeder->queued + bytes > limit) {
+				return;
+			}
+			g_feeder->blocks.emplace_back(buf, buf + bytes);
+			g_feeder->queued += bytes;
+		}
+		g_feeder->ready.notify_one();
 #endif
 	}
 

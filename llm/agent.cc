@@ -24,6 +24,7 @@
 
 #ifdef USE_LLM_AGENT
 
+#include "Astar.h"
 #include "actions.h"
 #include "paths.h"
 #include "agent.h"
@@ -74,8 +75,19 @@ using std::string;
 static bool agent_walk_to(
 		Actor* av, const Tile_coord& dest, int speed = 250, int delay = 0, int dist = 0,
 		int maxblk = 3) {
-	if (!av || !av->walk_path_to_tile(dest, speed, delay, dist, maxblk)) {
+	if (!av) {
 		return false;
+	}
+	if (!av->walk_path_to_tile(dest, speed, delay, dist, maxblk)) {
+		// People standing in the only way (companions on a narrow spit, in a
+		// corridor) are not walls: they step aside when the Avatar walks into
+		// them. Plan again, through them.
+		av->set_action(new Path_walking_actor_action(new Astar(), maxblk));
+		av->set_action(av->get_action()->walk_to_tile(av, av->get_tile(), dest, dist, true));
+		if (!av->get_action()) {
+			return false;
+		}
+		av->start(speed, delay);
 	}
 	if (Actor_action* act = av->get_action()) {
 		act->set_get_party(true);
@@ -357,7 +369,13 @@ namespace {
 							(at.tx + (nx - cxg) + c_num_tiles) % c_num_tiles,
 							(at.ty + (ny - cyg) + c_num_tiles) % c_num_tiles, fz);
 					Tile_coord fromc = from;
-					const bool blocked = av->is_blocked(to, &fromc, move_flags);
+					bool blocked = av->is_blocked(to, &fromc, move_flags);
+					if (blocked) {
+						// A companion in the way steps aside.
+						Game_object* const in_way = Game_object::find_blocking(to);
+						Actor* const       who    = in_way ? in_way->as_actor() : nullptr;
+						blocked = !who || who->get_party_id() < 0;
+					}
 					if (!blocked) {
 						reach[idx(nx, ny)] = to.tz;   // resulting standing height
 						rows[ny][nx] = '.';
@@ -2896,6 +2914,22 @@ namespace LLM_agent {
 						return "{\"ok\":true,\"did\":\"goto\",\"stepped\":true,"
 							   + json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + "}";
 					}
+				}
+			}
+			// Say so if it is the tile itself that nobody can stand on (rock,
+			// wall, water): that is a different problem from a blocked way.
+			{
+				Map_chunk* const dchunk = gwin->get_map()->get_chunk(
+						dest.tx / c_tiles_per_chunk, dest.ty / c_tiles_per_chunk);
+				int nl = dest.tz;
+				dchunk->setup_cache();
+				if (dchunk->is_blocked(
+							2, dest.tz, dest.tx % c_tiles_per_chunk, dest.ty % c_tiles_per_chunk,
+							nl, av->get_type_flags(), 1, 6)) {
+					return "{\"ok\":false,\"error\":\"no path to destination - nobody can stand "
+						   "on (" + std::to_string(dest.tx) + "," + std::to_string(dest.ty)
+						   + "): it is rock, wall, water or the like, and no way was found "
+						     "to a spot near it.\"}";
 				}
 			}
 			return "{\"ok\":false,\"error\":\"no path to destination - it may be "
