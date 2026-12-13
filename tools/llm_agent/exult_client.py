@@ -106,6 +106,10 @@ class ExultClient:
         return state
 
     def act(self, action: dict) -> dict:
+        if action.get("_counted"):
+            # Looked something up in our own notes: takes no time in the game,
+            # which a "wait" would let run on in the middle of a fight.
+            action = {"type": "stop"}
         return self.request({"cmd": "act", "action": action})
 
     def move(self, direction: str, speed: int = 200) -> dict:

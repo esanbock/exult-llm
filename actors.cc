@@ -42,6 +42,9 @@
 #include "contain.h"
 #include "dir.h"
 #include "effects.h"
+#ifdef USE_LLM_AGENT
+#	include "llm/agent.h"
+#endif
 #include "egg.h"
 #include "exult.h"
 #include "exult_constants.h"
@@ -1580,6 +1583,13 @@ void Actor::set_target(
 	Actor* opponent = obj ? obj->as_actor() : nullptr;
 	if (opponent) {
 		opponent->set_oppressor(get_npc_num());
+#ifdef USE_LLM_AGENT
+		if (!im_party && !is_dead() && (opponent->is_in_party() || opponent == gwin->get_main_actor())
+			&& schedule_type == Schedule::combat && gwin->get_win_tile_rect().has_point(get_tx(), get_ty())
+			&& std::abs(get_lift() - opponent->get_lift()) < 5) {
+			LLM_agent::party_attacked(get_name(), opponent == gwin->get_main_actor() ? "you" : opponent->get_name());
+		}
+#endif
 	}
 	// Pure guess.
 	Actor* oppr = oppressor >= 0 ? gwin->get_npc(oppressor) : nullptr;
@@ -2803,6 +2813,7 @@ int Actor::apply_damage(
 				// Armor gives immunity.
 				// Metal clang.
 				Object_sfx::Play(this, Audio::game_sfx(5));
+				gwin->get_effects()->note_blow(attacker, this, 0, "stopped");
 				// Attack back anyway.
 				fight_back(attacker);
 				return 0;    // No damage == no powers.
@@ -2833,6 +2844,7 @@ int Actor::apply_damage(
 
 	if (damage <= 0) {
 		// No damage caused.
+		gwin->get_effects()->note_blow(attacker, this, 0, "stopped");
 		Object_sfx::Play(this, Audio::game_sfx(5));
 
 		// Flash red outline.
@@ -4229,7 +4241,11 @@ bool Actor::try_to_hit(Game_object* attacker, int attval) {
 		cout << name << " is attacking " << get_name() << " with hit probability " << static_cast<float>(prob) / 30 << "%" << endl;
 	}
 
-	return Actor::roll_to_win(attval, defval);
+	const bool hits = Actor::roll_to_win(attval, defval);
+	if (!hits) {
+		gwin->get_effects()->note_blow(attacker, this, 0, "missed");
+	}
+	return hits;
 }
 
 /*

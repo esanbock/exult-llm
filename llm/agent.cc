@@ -688,6 +688,13 @@ namespace LLM_agent {
 	// first), counted so the client can tell a new one.
 	std::string g_llm_late_text;
 	std::string g_llm_late_target;
+	// Time held for the agent (see agent.h).
+	bool   g_hold_armed   = false;
+	bool   g_held         = false;
+	bool   g_hold_due     = false;
+	std::string g_hold_why;
+	uint32 g_last_contact = 0;
+
 	int         g_llm_late_count = 0;
 
 	// A far-off place on screen (orrery viewer, crystal ball): when to put it away.
@@ -1059,6 +1066,7 @@ namespace LLM_agent {
 
 		os << ',' << json_bool("in_combat", gwin->in_combat());
 		os << ',' << json_bool("moving", gwin->is_moving());
+		os << ',' << json_bool("held", g_held) << ',' << json_str("held_why", g_hold_why);
 		os << ',' << json_bool("in_dungeon", gwin->is_in_dungeon() != 0);
 		// Under a roof: the same test Exult uses to hide roofs when you walk
 		// into a building. Lets the agent tell inside a building from just
@@ -1199,6 +1207,8 @@ namespace LLM_agent {
 				os << '{';
 				os << json_str("name", person_name(npc));
 				os << ',' << json_int("num", npc->get_npc_num());
+				// Monsters all have the same number: this tells them apart.
+				os << ',' << json_int("id", static_cast<int>((reinterpret_cast<uintptr>(npc) >> 3) & 0x3fffffff));
 				os << ',' << json_int("tx", nt.tx);
 				os << ',' << json_int("ty", nt.ty);
 				os << ',' << json_int("dx", nt.tx - at.tx);
@@ -1773,6 +1783,51 @@ namespace LLM_agent {
 		return os.str();
 	}
 
+	static void hold_time() {
+		Game_window* gwin = Game_window::get_instance();
+		g_hold_due        = false;
+		if (g_held || !gwin || !gwin->get_main_actor()) {
+			return;
+		}
+		gwin->get_main_actor()->stop();
+		gwin->get_tqueue()->pause(Game::get_ticks());
+		g_held = true;
+	}
+
+	static void run_time() {
+		g_hold_due = false;
+		if (!g_held) {
+			return;
+		}
+		g_held = false;
+		g_hold_why.clear();
+		g_last_contact = Game::get_ticks();
+		Game_window::get_instance()->get_tqueue()->resume(Game::get_ticks());
+	}
+
+	void party_attacked(const string& foe, const string& victim) {
+		const uint32 now   = Game::get_ticks();
+		const bool   fresh = !g_last_contact || now - g_last_contact > 8000;
+		g_last_contact     = now;
+		if (g_hold_armed && !g_held && fresh) {
+			g_hold_why = foe + " attacks " + victim;
+			g_hold_due = true;    // Not from in here: the queue is being run.
+		}
+	}
+
+	void hold_tick(bool client_connected) {
+		if (!client_connected) {
+			run_time();
+			g_hold_armed = false;
+			return;
+		}
+		Usecode_machine* uc   = Game_window::get_instance()->get_usecode();
+		Conversation*    conv = uc ? uc->get_conversation() : nullptr;
+		if (g_hold_due && !(conv && conv->get_num_faces_on_screen() > 0)) {
+			hold_time();
+		}
+	}
+
 	string act(const string& action_json) {
 		string type;
 		if (!get_string(action_json, "type", type)) {
@@ -1782,6 +1837,18 @@ namespace LLM_agent {
 		Game_window* gwin = Game_window::get_instance();
 		if (!gwin) {
 			return "{\"ok\":false,\"error\":\"no game window\"}";
+		}
+		if (type == "hold_on_attack") {
+			g_hold_armed = true;
+			return "{\"ok\":true}";
+		}
+		if (type == "hold") {
+			hold_time();
+			return "{\"ok\":true}";
+		}
+		// Looking something over takes no time; anything else lets it run on.
+		if (type != "stop" && type != "save" && type != "screenshot" && type != "inventory" && type != "stats" && type != "play_music") {
+			run_time();
 		}
 
 		// IN A CONVERSATION, the game is paused and the ONLY valid actions are
@@ -4123,6 +4190,7 @@ namespace LLM_agent {
 			return act(action);
 		}
 		if (cmd == "talk") {
+			run_time();
 			// Return a sentinel; the server acks then calls begin_conversation
 			// so the client is free to send "answer" actions during the
 			// (blocking) conversation loop.

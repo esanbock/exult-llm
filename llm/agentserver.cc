@@ -99,6 +99,7 @@ namespace {
 	std::thread       g_net_thread;
 	std::atomic<bool> g_started{false};    // net thread should keep running
 	std::atomic<bool> g_running{false};    // listen socket is up
+	std::atomic<bool> g_connected{false};    // a client is there
 
 	// Inbound: request lines parsed by the net thread, consumed by main thread.
 	std::mutex             g_in_mtx;
@@ -137,6 +138,7 @@ namespace {
 			AGENT_CLOSESOCKET(g_client);
 			g_client = AGENT_INVALID_SOCKET;
 		}
+		g_connected.store(false);
 		g_inbuf.clear();
 		// Drop any queued state tied to the old client.
 		{
@@ -240,6 +242,7 @@ namespace {
 				if (c != AGENT_INVALID_SOCKET) {
 					set_nonblocking(c);
 					g_client = c;
+					g_connected.store(true);
 					g_inbuf.clear();
 				} else {
 					std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -360,6 +363,7 @@ namespace LLM_agent {
 			return;
 		}
 		LLM_agent_view_tick();
+		LLM_agent::hold_tick(g_connected.load());
 		if (g_current && !g_current->replied) {
 			// Signs and the like close by themselves at once: give them time.
 			if (std::chrono::steady_clock::now() - g_current->since < std::chrono::milliseconds(1500)) {

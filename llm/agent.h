@@ -64,6 +64,11 @@ namespace LLM_agent {
 	// loop polls the agent server, so answers still flow.  The server calls
 	// this AFTER acking the request so the client isn't blocked.
 	bool begin_conversation(const std::string& name);
+	// The game runs on while the agent thinks, which lost us fights before
+	// it knew of them. Once the driver asks for it ("hold_on_attack"), time
+	// stops when an enemy goes for the party, and runs on at the next action.
+	void party_attacked(const std::string& foe, const std::string& victim);
+	void hold_tick(bool client_connected);
 	// Run the object activation that a "use" put off until its reply was sent.
 	void run_deferred_use();
 }    // namespace LLM_agent

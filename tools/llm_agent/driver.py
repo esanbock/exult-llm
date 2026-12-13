@@ -1194,17 +1194,28 @@ def _tell_blows(blows: list, me=None) -> list:
     told = {}
     for b in blows:
         k = (nm(b.get("who") or ""), nm(b.get("whom") or "someone"))
-        t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0})
-        t["n"] += 1
+        t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0,
+                                "missed": 0, "stopped": 0})
+        t["n"] += b.get("result") not in ("missed", "stopped")
         t["points"] += max(0, b.get("points", 0))
         if b.get("result") in t:
             t[b["result"]] += 1
     out = []
     for (who, whom), t in told.items():
-        s = (f"{who} hit {whom}" if who else f"{whom} lost health")
-        s += (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}"
-        ends = [f"{e} {t[e]}" for e in ("knocked out", "killed") if t[e]]
-        out.append(s + (": " + ", ".join(ends) if ends else ""))
+        bits = []
+        if t["n"]:
+            bits.append((f"{who} hit {whom}" if who else f"{whom} lost health")
+                        + (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}")
+        elif who:
+            bits.append(f"{who} struck at {whom}")
+        if t["missed"]:
+            bits.append(f"missed {t['missed']}x")
+        if t["stopped"]:
+            bits.append(f"armour stopped {t['stopped']}")
+        for e in ("knocked out", "killed"):
+            if t[e]:     # of nameless ones there may be several
+                bits.append(f"{e} {whom if whom == 'you' or whom[:1].isupper() else t[e]}".upper())
+        out.append(", ".join(bits))
     return out
 
 
@@ -1277,8 +1288,8 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         if abs(n.get("dx", 99)) > _SCREEN_X or abs(n.get("dy", 99)) > _SCREEN_Y:
             continue
         d = max(abs(n["dx"]), abs(n["dy"]))
-        _was = ((session or {}).get("foes_told") or {}).get(n.get("num"))
-        _now[n.get("num")] = d
+        _was = ((session or {}).get("foes_told") or {}).get(n.get("id"))
+        _now[n.get("id")] = d
         _foes.append(f"{n.get('name')} {_compass(n['dx'], n['dy'])}"
                      + (f" (was {_was} away)" if _was is not None and _was != d else "")
                      + (f", attacking {n['attacking']}" if n.get("attacking") else "")
@@ -3018,6 +3029,17 @@ def _explore_far(state: dict, session: dict, wedged: bool) -> dict:
     return target
 
 
+def _enemy_near(state: dict) -> bool:
+    """Someone awake is attacking one of us, or hostile and within a few steps."""
+    ours = {"you"} | {m.get("name") for m in state.get("party_members") or []}
+    return any(not n.get("in_party") and not n.get("dead")
+               and n.get("condition") not in ("sleeping", "paralyzed")
+               and (n.get("attacking") in ours or n.get("hostile"))
+               and max(abs(n.get("dx", 99)), abs(n.get("dy", 99)))
+               <= (24 if n.get("attacking") in ours else 14)
+               for n in state.get("nearby") or [])
+
+
 def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -> None:
     state = exult.observe()
     # A far-off place is on screen (orrery viewer, crystal ball). It puts itself
@@ -3027,6 +3049,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             break
         time.sleep(1)
         state = exult.observe()
+    # Enemies at hand: time stands still while the model thinks, and runs on when
+    # its action arrives. Thirteen seconds of thought cost us two companions.
+    if not state.get("conversation_in_progress") and (state.get("held") or _enemy_near(state)):
+        _why = state.get("held_why")
+        exult.act({"type": "hold"})
+        state = exult.observe()
+        if _why and not session.get("last_bump"):
+            session["last_bump"] = f"{_why}! Time stands still until you act."
     try:
         _apply_perception(state, kb, session)
     except Exception as _pe:
@@ -3822,7 +3852,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             if state.get(_k):
                 print(f"[{step:03d}] {_k}: " + "; ".join(state[_k]))
         for _b in state.get("fight") or []:
-            if "killed" in _b or "knocked out" in _b:
+            if "KILLED" in _b or "KNOCKED OUT" in _b:
                 kb.record_action(_b)
             print(f"[{step:03d}] fight: {_b}")
         # Operator THROTTLE: wait N ms BEFORE sending the request to ollama, to
@@ -4176,7 +4206,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if isinstance(_obj, dict):
             _q1 = _obj.get("quest")
             for q in (_q1 if isinstance(_q1, list) else [_q1]):
+                if isinstance(q, dict):     # other names for the same things
+                    for _k, _alts in (("title", ("name", "quest")),
+                                      ("next", ("step", "next_step"))):
+                        if not q.get(_k):
+                            q[_k] = next((q[a] for a in _alts if q.get(a)), None)
                 if not (isinstance(q, dict) and str(q.get("title") or "").strip()):
+                    if q:
+                        session["last_bump"] = 'Your "quest" was not noted: it needs a "title".'
                     continue
                 _t = str(q["title"]).strip()
                 _is_new = kb.find_quest(_t) is None
@@ -4197,6 +4234,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     kb.note_npc(str(n["name"]), str(n["note"]))
                     kb.record_tool("person", True)
                     print(f"[{step:03d}] note on {n['name']}: {n['note']}")
+                elif n:
+                    session["last_bump"] = ('Your "person" was not noted: it needs a "name" '
+                                            'and a "note".')
             _nq = _obj.get("new_quest") or _obj.get("quests")
             _items = _nq if isinstance(_nq, list) else ([_nq] if isinstance(_nq, dict) else [])
             for q in _items:
@@ -4463,7 +4503,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         reason = "(checked the local map)"
 
     if isinstance(action, dict) and action.get("type") == "recall":
-        who = str(action.get("name") or action.get("npc") or action.get("topic") or action.get("location") or "").strip()
+        who = str(next((action[k] for k in ("name", "npc", "topic", "location", "query",
+                                            "about", "subject", "quest", "text")
+                        if action.get(k)), "")).strip()
+        if not who:
+            session["last_bump"] = 'recall needs a "name": whom or what to recall.'
         rec = kb.recall(who)
         session["recalled"] = rec
         # Same subject, same answer as last time: say so. qwen3.8 recalled
@@ -6529,6 +6573,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                        session.get("own_reason") or reason,
                        thinking=session.get("last_thinking", ""), plan=kb.plan_line())
     time.sleep(args.delay)
+    if state.get("held") and action.get("type") in ("attack", "combat", "wait"):
+        time.sleep(1.5)      # a few blows' worth before time is held again
 
 
 def _guard_category(reason: str) -> str:
@@ -6693,6 +6739,8 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     def far(a, b):
         return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
     w = {"at": here, "from": here, "stop": ""}
+    # Enemies already here when we set out don't stop us: we may be fleeing.
+    _known = {n.get("id") for n in state.get("nearby") or [] if n.get("hostile")}
     hp = pp.get("hp") or 0
     _end = time.time() + 420
 
@@ -6711,9 +6759,13 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             still = still + 1 if at == last and not st.get("moving") else 0
             last = at
             foe = next((n.get("name") for n in st.get("nearby") or [] if n.get("hostile")
+                        and n.get("id") not in _known
+                        and n.get("condition") not in ("sleeping", "paralyzed")
                         and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14), None)
             if st.get("conversation_in_progress"):
                 w["stop"] = "someone spoke to you"
+            elif st.get("held"):
+                w["stop"] = st.get("held_why") or "you are attacked"
             elif foe:
                 w["stop"] = f"a hostile {foe} is near"
             elif (q.get("hp") or 0) < hp - 1:
@@ -6815,6 +6867,8 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
             except Exception:
                 pass
         _still_walking = moving and _i == _MAX_POLLS - 1
+        if st.get("held"):
+            break                       # attacked on the way: time has stopped
         if not moving:
             # The engine drops the walk when it stops to open a door on the
             # way (seen live: every goto through a doorway ended two tiles
@@ -6928,6 +6982,7 @@ def run_loop(args, window: "ThoughtsWindow", ollama, exult_proc=None) -> None:
     try:
         exult.connect()
         print(f"[+] Connected to Exult bridge: {exult.ping()}")
+        exult.act({"type": "hold_on_attack"})    # time waits for us in a fight
         # Start looping background music for the stream. The driver holds the
         # single-client bridge, so an external play.py can't get in once we're
         # connected - starting it here is the reliable path. A fresh --newgame

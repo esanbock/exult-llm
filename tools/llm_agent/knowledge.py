@@ -2023,7 +2023,7 @@ class KnowledgeBase:
                     near.setdefault(i, set()).add(j)
                     near.setdefault(j, set()).add(i)
         # Off the trail counts double: that ground is not known to be open.
-        heap = [(2 * d(a, n), k, -1) for k, n in enumerate(nodes) if d(a, n) <= reach]
+        heap = [(2 * d(a, n), k, -1) for k, n in enumerate(nodes) if d(a, n) <= reach + 20]
         heapq.heapify(heap)
         came: dict = {}
         best, end = None, None
@@ -2041,6 +2041,12 @@ class KnowledgeBase:
             for m in near.get(k, ()):
                 if m not in came:
                     heapq.heappush(heap, (cost + d(nodes[k], nodes[m]), m, k))
+            # Pieces of trail with a gap between them (a walk broken off): across
+            # it is unknown ground, so only where no walked way is near as short.
+            for m, n in enumerate(nodes):
+                gap = d(nodes[k], n)
+                if m not in came and m not in near.get(k, ()) and gap <= 60:
+                    heapq.heappush(heap, (cost + 3 * gap + 20, m, k))
         path = []
         while end is not None and end >= 0:
             path.append(list(nodes[end]))
