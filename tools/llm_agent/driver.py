@@ -1697,7 +1697,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # THIS person and what we have NOT asked yet, so the agent doesn't
         # re-ask covered topics or forget an important one (e.g. "key").
         _cnpc = state.get("_convo_npc")
-        if in_convo and _cnpc:
+        if (in_convo and _cnpc and _cnpc not in ("?", "unknown speaker")
+                and not state.get("number_prompt")):
             _rec = kb.recall_npc(_cnpc)
             if _rec.get("known"):
                 if _rec.get("topics_asked"):
@@ -3229,6 +3230,10 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["was_conversing_with"] = _cn
     else:
         session.pop("current_topic", None)
+        # The talk is over, so the next words are not this person's unless we
+        # talk to them again: a bed's "In how many hours shall we wake thee
+        # up?" was filed under the blacksmith, with his topics listed below it.
+        session["current_npc"] = "?"
         _wc = session.pop("was_conversing_with", None)
         if _wc:
             _done = kb.auto_resolve_talk_quests(_wc)
