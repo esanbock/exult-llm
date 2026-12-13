@@ -243,7 +243,7 @@ conversation ends.
   you_appear_to_be_in, you_are_in_or_at, room_description - the place you are in.
   conversation_in_progress - true while somebody is talking with you.
   conversation_active - true when there are choices to answer.
-  npc_text  - what the speaker said last.
+  npc_text  - what was said last; a companion who speaks up is named in [ ].
   answers   - the choices; "(continue ...)" alone = the speaker has more to say.
   conversation_options - the same with their index; [asked] = you asked this
               person that before.
@@ -1957,6 +1957,15 @@ def _hunger_word(food) -> str:
     return "STARVING" if food <= 0 else "VERY HUNGRY" if food <= 4 else "HUNGRY"
 
 
+def _companion_speaking(state, partner):
+    """The companion who speaks up in a talk with somebody else, or None: the
+    game shows their face beside the other's."""
+    who = state.get("speaker")
+    if not who or who == partner or partner in (None, "", "?", "unknown speaker"):
+        return None
+    return who if any(m.get("name") == who for m in state.get("party_members") or []) else None
+
+
 def _weapon(w) -> str:
     """What somebody fights with, in a few words: "bow (ranged 10; 12 arrows)"."""
     if not isinstance(w, dict):
@@ -3074,9 +3083,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     if state.get("conversation_in_progress"):
         _pages = session.setdefault("speech_pages", [])
         _t = (state.get("npc_text") or "").strip()
+        _aside = _companion_speaking(state, session.get("current_npc"))
+        if _t and _aside:
+            _t = f"[{_aside}, your companion:] {_t}"
         if _t and _t not in _pages:
             _pages.append(_t)
-        if len(_pages) > 1:
+        if len(_pages) > 1 or _aside:
             state["_speech_so_far"] = " ".join(_pages)
     else:
         # The talk is over. Anything said on the way out that the model has not
@@ -3439,7 +3451,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 print(f"[{step:03d}] name reveal: merged '{_mn.group(0)}' -> {_real}")
         # A companion may speak up in somebody else's talk: their line is theirs,
         # the topics offered stay with the person being talked to.
-        kb.record_npc_line(_speaker or cur_npc, npc_text)
+        kb.record_npc_line(_speaker or cur_npc, npc_text,
+                           during=cur_npc if _companion_speaking(state, cur_npc) else None)
         # Capture the answer TOPICS offered now (the dialogue-tree branches) so
         # the agent has a persistent record of what it can still ask this NPC.
         if state.get("answers"):

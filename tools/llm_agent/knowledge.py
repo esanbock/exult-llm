@@ -769,9 +769,14 @@ class KnowledgeBase:
     # ----- dialogue history (long window - story/clues live here) --------
     DIALOGUE_WINDOW = 30
 
-    def record_npc_line(self, npc: str, said: str) -> None:
+    def record_npc_line(self, npc: str, said: str, during: Optional[str] = None) -> None:
+        """What somebody said. A companion's word in a talk with somebody else
+        (`during`) is kept with both: with the companion, and where it was said."""
         if not said:
             return
+        if during:
+            self._npc_transcript_add(during, {"said": f"({npc}, my companion:) {said}"})
+            said = f"(to {during}) {said}"
         entry = {"npc": npc or "?", "said": said}
         if self.dialogue_history and self.dialogue_history[-1] == entry:
             return
