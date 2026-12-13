@@ -6598,18 +6598,19 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         _prec = kb.place_rec(_gname) if (kb is not None and _gname) else None
         _what = f"the {_gname}" if _gname else f"({_gx},{_gy})"
         _z1 = p.get("tz", 0) or 0
-        if _z1 >= _STOREY and _z1 > _z0 and _d <= 2:
+        if _z1 >= _STOREY and _z1 - _z0 >= 3 and _d <= 2:
             # goto found the ground at the target blocked and settled for the
             # nearest place to stand - on TOP of the structure (a closed
             # gatehouse's wall-walk). Seen live: 30+ turns of gateway <-> stairs.
+            # Or it took the stairs to a real upper floor, which is fine: say
+            # where we are, not why. (A rug is a step up too, hence the 3.)
             session["last_bump"] = (
-                f"Your goto to {_what} took you UP (height {_z0} -> {_z1}) onto "
-                "the top of a structure: the ground there is blocked (for "
-                "example a closed gate or portcullis), so this is the nearest "
-                "place to stand." + _tip(" Walking there again won't get you through at "
+                f"Your goto to {_what} took you UP (height {_z0} -> {_z1}): you "
+                "are on an upper floor or the top of a structure there, not on "
+                "the ground below." + _tip(" Walking there again won't get you through at "
                 "ground level - something has to open first, or find another "
                 "way."))
-            _offer_screenshot(session, args, step, "you ended up on top of a structure")
+            _offer_screenshot(session, args, step, "you ended up above ground level")
         if not _prec and _gname and _d <= 2:
             # Ended beside a visible thing (arrived, or a tile or two short):
             # give the close look the walk was for.
