@@ -2202,6 +2202,24 @@ def _trouble(state: dict) -> dict:
     return out
 
 
+def _wait_for_stragglers(exult, trouble: dict, told: dict) -> bool:
+    """Somebody fell behind on a walk: stand still till they catch up, as a
+    player does. False if they don't, or if there is other trouble."""
+    if any(k not in told and not k.startswith("lost ") for k in trouble):
+        return False
+    exult.act({"type": "stop"})
+    for _ in range(40):
+        time.sleep(0.25)
+        st = exult.observe()
+        if st.get("held") or st.get("conversation_in_progress") or any(
+                k not in told and not k.startswith("lost ") for k in _trouble(st)):
+            return False
+        if all(max(abs(m.get("dx") or 0), abs(m.get("dy") or 0)) <= 12
+               for m in st.get("party_members") or [] if not m.get("dead")):
+            return True
+    return not any(k not in told for k in _trouble(exult.observe()))
+
+
 def _who_is_hungry(state: dict) -> str:
     """Everyone in the party, yourself too, who needs to eat; worst first."""
     p = state.get("player") or {}
@@ -7017,7 +7035,10 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             w["at"] = at = (q.get("tx"), q.get("ty"))
             still = still + 1 if at == last and not st.get("moving") else 0
             last = at
-            hurt = next((t for k, t in _trouble(st).items() if k not in _before), None)
+            bad = _trouble(st)
+            hurt = next((t for k, t in bad.items() if k not in _before), None)
+            if hurt and _wait_for_stragglers(exult, bad, _before) and plan(pt):
+                hurt, last, still = None, None, 0
             foe = next((str(n.get("name")) + " is "
                         + (f"attacking {n['attacking']}" if n.get("attacking") else "near")
                         for n in st.get("nearby") or [] if n.get("hostile")
@@ -7149,6 +7170,13 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         _bad = next((t for k, t in _now_bad.items() if k not in _before), None)
         if _bad:
             exult.act({"type": "stop"})
+            _tg = (session or {}).get("goto_target")
+            if _tg and _wait_for_stragglers(exult, _now_bad, _before):
+                _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1],
+                                "wade": (session or {}).get("wade") or 0})
+                if isinstance(_r, dict) and _r.get("ok"):
+                    _bad, _still, _last_xy = None, 0, None
+                    continue
             break
         if not moving:
             # The engine drops the walk when it stops to open a door on the

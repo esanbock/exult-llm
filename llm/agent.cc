@@ -108,6 +108,21 @@ static bool agent_walk_to(
 	if (!av) {
 		return false;
 	}
+	// As Game_window::start_actor: whoever was sitting (a ship's bench, a
+	// chair) gets up for good. Otherwise they all went back to their seats
+	// when the walk was over, across half an island.
+	const int sched = av->get_schedule_type();
+	if (sched != Schedule::follow_avatar && sched != Schedule::combat && !av->get_flag(Obj_flags::asleep)) {
+		Game_window* const gwin = Game_window::get_instance();
+		av->set_schedule_type(Schedule::follow_avatar);
+		Party_manager* const party = gwin->get_party_man();
+		for (int i = 0; i < party->get_count(); ++i) {
+			Actor* const npc = gwin->get_npc(party->get_member(i));
+			if (npc && !npc->get_flag(Obj_flags::asleep) && !npc->is_dead()) {
+				npc->set_schedule_type(Schedule::follow_avatar);
+			}
+		}
+	}
 	if (!av->walk_path_to_tile(dest, speed, delay, dist, maxblk)) {
 		// People standing in the only way (companions on a narrow spit, in a
 		// corridor) are not walls: they step aside when the Avatar walks into
@@ -2544,6 +2559,14 @@ namespace LLM_agent {
 				idx = static_cast<int>(li);
 			} else if (get_string(action_json, "text", text)) {
 				idx = conv->locate_answer(text.c_str());
+				for (int i = 0; idx < 0 && i < conv->get_num_answers(); ++i) {
+					const string a = conv->get_answer(i);
+					if (a.size() == text.size() && std::equal(a.begin(), a.end(), text.begin(), [](char x, char y) {
+							return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y));
+						})) {
+						idx = i;    // Capitals don't matter.
+					}
+				}
 			}
 			if (idx < 0 || idx >= conv->get_num_answers()) {
 				const string what = text.empty() ? "answer number " + std::to_string(idx) : "'" + text + "'";
