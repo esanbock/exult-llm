@@ -27,7 +27,7 @@ param(
     [switch]$Headless,
     [int]$Fps = 10,
     [int]$Port = 8090,
-    [int]$OverlayFontSize = 13
+    [int]$OverlayFontSize = 20    # = driver.py
 )
 $ErrorActionPreference = 'Stop'
 
@@ -141,10 +141,13 @@ if ($Twitch -and $tw['TWITCH_OAUTH'] -and $tw['TWITCH_NICK'] -and $tw['TWITCH_CH
 # --- 3) A/V mux --------------------------------------------------------------
 # ffmpeg filter args: forward slashes, and ':' escaped (C\:/Windows/...).
 function FfPath([string]$p) { ($p -replace '\\', '/') -replace ':', '\:' }
-$padH = $H + 128
-$vf = "pad=${W}:${padH}:0:0:color=black," +
+# Drawn at twice the size: Twitch blows a small picture up, and the text with
+# it, large and blurred. driver.py wraps to this strip (1024x256 below 1024x768).
+$W2 = $W * 2; $H2 = $H * 2
+$padH = $H2 + 256
+$vf = "scale=${W2}:${H2}:flags=neighbor,pad=${W2}:${padH}:0:0:color=black," +
       "drawtext=fontfile='$(FfPath $Font)':textfile='$(FfPath $Overlay)':reload=1:" +
-      "fontcolor=white:fontsize=${OverlayFontSize}:line_spacing=${Spacing}:x=10:y=$($H + 8):" +
+      "fontcolor=white:fontsize=${OverlayFontSize}:line_spacing=${Spacing}:x=12:y=$($H2 + 10):" +
       "box=1:boxcolor=black@0.6:boxborderw=8,format=yuv420p"
 # The tee muxer splits its options on ':', which a C:/... path would break, so
 # ffmpeg runs inside $HlsDir and writes relative names. append_list keeps the
@@ -162,7 +165,7 @@ $ffArgs = @('-hide_banner', '-loglevel', 'warning',
     '-f', 's16le', '-ar', '48000', '-ac', '2', '-i', $AudioPipe,
     '-vf', $vf,
     '-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '4', '-pix_fmt', 'yuv420p', '-g', "$($Fps * 2)", '-r', "$Fps",
-    '-b:v', '1000k', '-maxrate', '1000k', '-bufsize', '2000k',
+    '-b:v', '2000k', '-maxrate', '2000k', '-bufsize', '4000k',
     '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
     # Exit (and get restarted) if Exult drops a stalled video reader, instead
     # of carrying on with audio only.

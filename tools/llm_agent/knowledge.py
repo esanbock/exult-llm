@@ -308,10 +308,8 @@ class KnowledgeBase:
         out = q.get("title", "")
         if q.get("next"):
             out += ". Next: " + q["next"]
-            spot = ", ".join(str(q[k]) for k in ("who", "where") if q.get(k))
-            out += f" ({spot})" if spot else ""
         if q.get("why"):
-            out += ". Why: " + q["why"]
+            out = out.rstrip(". ") + ". Why: " + q["why"]
         return out
 
     def find_quest(self, title: str) -> Optional[dict]:

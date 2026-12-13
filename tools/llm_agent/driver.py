@@ -6653,23 +6653,28 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         # conservative char estimate if the font can't be measured.
         # Frame is 512px wide; drawtext box at x=10, boxborder 8; leave a small
         # right margin -> usable text width ~490px.
-        _PX_BUDGET = 490
+        # go_live.ps1 draws at twice the size: 1024 wide, a strip 256 high.
+        _big = os.name == "nt"
+        _PX_BUDGET = 990 if _big else 490
+        _STRIP = 236 if _big else 512 - 392 - 8
         _FONT_PATH = os.environ.get(
             "OVERLAY_FONT",
             os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts",
                          "arial.ttf")    # = go_live.ps1
             if os.name == "nt" else
             "/usr/share/fonts/liberation-fonts/LiberationSans-Regular.ttf")
-        _FONT_SIZE = int(os.environ.get("OVERLAY_FONTSIZE", "13"))    # = go_live.sh
+        _FONT_SIZE = int(os.environ.get("OVERLAY_FONTSIZE", "20" if _big else "13"))    # = go_live
         _measure = None
         try:
             from PIL import ImageFont  # metrics only; no image is rendered
             _ttf = ImageFont.truetype(_FONT_PATH, _FONT_SIZE)
             _measure = lambda s: _ttf.getlength(s)
         except Exception:
-            # ~0.49*fontsize avg advance for Liberation Sans lowercase text.
-            _avg = max(1.0, 0.49 * _FONT_SIZE)
-            _measure = lambda s: len(s) * _avg
+            # Roughly what Arial / Liberation Sans take, as parts of the size.
+            def _w(c):
+                return (0.28 if c in "iljtf.,:;'!| ()-" else 0.83 if c in "mwMW"
+                        else 0.69 if c.isupper() else 0.55)
+            _measure = lambda s: sum(map(_w, s)) * _FONT_SIZE
 
         def wrap_px(s: str, budget: int, maxlines: int) -> list:
             out, cur = [], ""
@@ -6678,7 +6683,10 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
                 if cur and _measure(trial) > budget:
                     out.append(cur)
                     cur = w
-                    if len(out) == maxlines:
+                    if len(out) == maxlines:    # more than fits: say so
+                        while _measure(out[-1] + " ...") > budget and " " in out[-1]:
+                            out[-1] = out[-1].rsplit(" ", 1)[0]
+                        out[-1] = out[-1].rstrip(" ,;:-") + " ..."
                         return out
                 else:
                     cur = trial
@@ -6690,12 +6698,13 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         # How many lines fit the text strip (y=392..512 in go_live.sh, minus
         # the box border) at this font size; spacing matches go_live.sh.
         _spacing = max(2, _FONT_SIZE // 4)
-        _max_lines = max(3, (512 - 392 - 8) // (_FONT_SIZE + _spacing))
+        # (drawtext's line is a little higher than the font size)
+        _max_lines = max(3, int(_STRIP // (_FONT_SIZE * 1.15 + _spacing)))
         # The plan (the quest being worked on: goal, next step, why), which
         # stays up; then the reason for this turn.
         plan = clean(plan)
         if plan:
-            parts.extend(wrap_px("PLAN - " + plan, _PX_BUDGET, 4))
+            parts.extend(wrap_px("PLAN - " + plan, _PX_BUDGET, 2))
         if rsn:
             parts.extend(wrap_px("NOW - " + rsn if plan else rsn, _PX_BUDGET,
                                  max(2, _max_lines - len(parts))))
