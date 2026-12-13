@@ -225,9 +225,9 @@ bool Spellbook_object::can_do_spell(Actor* act, int spell) {
 
 bool Spellbook_object::do_spell(
 		Actor* act, int spell,
-		bool can_do,      // Already checked.
-		bool in_combat    // Being used in combat.
-) {
+		bool can_do,       // Already checked.
+		bool in_combat,    // Being used in combat.
+		Game_object* aim, const Tile_coord* aim_spot) {
 	if (can_do || can_do_spell(act, spell)) {
 		int circle = spell / 8;    // Figure/subtract mana.
 		if (cheat.in_wizard_mode()) {
@@ -248,7 +248,7 @@ bool Spellbook_object::do_spell(
 				}
 			}
 		}
-		execute_spell(act, spell, in_combat);
+		execute_spell(act, spell, in_combat, aim, aim_spot);
 		return true;
 	}
 	return false;
@@ -260,8 +260,8 @@ bool Spellbook_object::do_spell(
 
 void Spellbook_object::execute_spell(
 		Actor* act, int spell,
-		bool in_combat    // Being used in combat.
-) {
+		bool in_combat,    // Being used in combat.
+		Game_object* aim, const Tile_coord* aim_spot) {
 	act->begin_casting(859);    // TODO: Need to de-hard-code.
 
 	// We use intercept_item for spells cast from readied spellbook
@@ -272,6 +272,10 @@ void Spellbook_object::execute_spell(
 	ucmachine->save_intercept(oldtarg, oldtile);
 	if (in_combat) {    // Use caster's target if for combat.
 		ucmachine->intercept_click_on_item(act->get_target());
+	} else if (aim_spot) {    // Aimed beforehand, at a spot...
+		ucmachine->intercept_click_on_tile(new Tile_coord(*aim_spot));
+	} else if (aim) {    // ... or at someone or something.
+		ucmachine->intercept_click_on_item(aim);
 	} else {    // Otherwise, disable intercept for gump casting.
 		ucmachine->intercept_click_on_item(nullptr);
 	}

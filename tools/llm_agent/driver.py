@@ -280,8 +280,10 @@ COMBAT & LEVELS: fight with "attack" (a foe) or toggle "combat" mode;
   stronger.[[tip]] Fight winnable battles to grow; flee ones that would kill you. Do NOT
   attack townsfolk - only monsters/hostiles.[[/tip]]
 
-MAGIC: spellcasting is not available as a direct action right now[[tip]] - rely on
-  weapons, items, potions ("use"), and your party[[/tip]]. (Scrolls/potions are "use"d.)
+MAGIC: with a spellbook in your pack, "spells" lists the spells in it and "cast"
+  casts one. A spell of circle N costs N mana and one of each reagent it names, and
+  needs level N; circle 0 costs nothing. Mana comes back with time. Spells and
+  reagents are sold by mages. Scrolls and potions are "use"d.
 
 TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   by day). If someone is "sleeping", "wait_until" a morning hour to catch them.
@@ -453,6 +455,11 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   unlock  - Use your KEYS on the nearest locked door/container. params: none.
             Stand adjacent. Works only if you carry a matching key[[tip]]; else find
             the key first[[/tip]]. Then "open" it.
+  cast    - Cast a spell from your spellbook. params: {"spell":"<name>"}, and for
+            an aimed spell {"on":"<person, beast or thing in sight>"|"me"} or
+            {"on_tx":x,"on_ty":y} for a spot.
+  search_walls - Push on the walls within 5 tiles of you, to find a hidden
+            door. params: none. It opens if there is one.
   use     - INTERACT with a world object OR a carried item (the generic
             double-click). params: {"name":"<object>"} or nearest. Stand next
             to a world object first. Covers: well, winch/lever/switch (gates/
@@ -774,6 +781,8 @@ def prompt_for_state(state) -> str:
     if not (state.get("in_combat")
             or any(n.get("hostile") for n in state.get("nearby") or [])):
         skip.add("set_combat_mode")
+    if not (state.get("player") or {}).get("spells"):
+        skip.add("cast")
     if "key" not in carrying and "locked" not in things:
         skip.add("unlock")
     if not state.get("gump_open"):
@@ -1563,6 +1572,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             # spending a turn on the 'inventory' tool (a human always sees this).
             "worn": p.get("worn") or {},
             "carrying": p.get("carrying") or [],
+            **({"mana": p.get("mana"), "spells": _spell_list(p["spells"])} if p.get("spells") else {}),
             **({"stats": dict(p["stats"], note=(
                 "training_points are what a trainer spends (with his fee) to raise "
                 "a skill" + _tip(": none left means training would be wasted gold")))}
@@ -2115,6 +2125,15 @@ def _hunger_word(food) -> str:
     if not isinstance(food, int) or food > 9:
         return ""
     return "STARVING" if food <= 0 else "VERY HUNGRY" if food <= 4 else "HUNGRY"
+
+
+def _spell_list(spells: list) -> list:
+    """The spells in the book, one line each: what it takes, and why not now."""
+    return [f"{s['name']} ({s['mana']} mana"
+            + (f", {s['reagents']}" if s.get("reagents") else "") + ")"
+            + (" - aimed" if s.get("aimed") else "")
+            + (f" - CAN'T NOW: {s['cannot']}" if s.get("cannot") else "")
+            for s in spells]
 
 
 def _who_is_wounded(state: dict) -> str:
@@ -6445,6 +6464,13 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 outcome = f" -> could not use: {_e}" if _e else " -> could not use"
                 if _e and "too far" in _e.lower():
                     session["last_bump"] = _e
+        elif atype == "cast":
+            _r = result if isinstance(result, dict) else {}
+            outcome = (f" -> cast {_r.get('spell')}" + (f" on {_r['on']}" if _r.get("on") else "")
+                       + f", {_r.get('mana_left')} mana left" if _ok
+                       else f" -> could not cast: {_r.get('error', '')}")
+            if not _ok:
+                session["last_bump"] = _r.get("error")
         elif atype == "unlock":
             if _ok:
                 outcome = " -> UNLOCKED it"

@@ -147,6 +147,8 @@ def show(p, keys=(), full=False, system=False):
         print("WOUNDED:", v["wounded"])
     if v.get("hungry"):
         print("HUNGRY:", v["hungry"])
+    if pl.get("spells"):
+        print("mana:", pl.get("mana"), "| spells:", "; ".join(pl["spells"]))
     print("carrying:", ", ".join(pl.get("carrying") or []), "| worn:", pl.get("worn"))
     conv = bool(v.get("conversation_in_progress"))
     base = (("npc_text", "answers", "not_yet_asked_this_npc", "already_asked_this_npc",

@@ -46,6 +46,7 @@
 #include "exult_constants.h"
 #include "party.h"
 #include "Gump_manager.h"
+#include "spellbook.h"
 #include "Sign_gump.h"
 #include "Notebook_gump.h"
 #include "Slider_gump.h"
@@ -856,6 +857,85 @@ namespace LLM_agent {
 		return av->add(item, false, true);
 	}
 
+	// The spells of the Black Gate, by number (circle * 8 + place), and
+	// whether the spell asks "on whom or where?".
+	struct Spell_name {
+		const char* name;
+		bool        aimed;
+	};
+
+	const Spell_name spell_names[72] = {
+			{"Awaken", true},          {"Weather", false},      {"Douse", true},         {"Fireworks", false},
+			{"Glimmer", false},        {"Help", false},         {"Ignite", true},        {"Thunder", false},
+			{"Create Food", false},    {"Cure", true},          {"Detect Trap", false},  {"Great Douse", false},
+			{"Great Ignite", false},   {"Light", false},        {"Locate", false},       {"Awaken All", false},
+			{"Destroy Trap", true},    {"Enchant", true},       {"Fire Blast", true},    {"Great Light", false},
+			{"Mass Cure", false},      {"Protection", true},    {"Telekinesis", true},   {"Wizard Eye", false},
+			{"Curse", true},           {"Heal", true},          {"Swarm", false},        {"Protect All", false},
+			{"Paralyze", true},        {"Peer", false},         {"Poison", true},        {"Sleep", true},
+			{"Conjure", false},        {"Lightning", true},     {"Mark", true},          {"Mass Curse", false},
+			{"Recall", true},          {"Reveal", false},       {"Seance", false},       {"Unlock Magic", true},
+			{"Charm", true},           {"Dance", false},        {"Dispel Field", true},  {"Explosion", true},
+			{"Great Heal", true},      {"Invisibility", true},  {"Fire Field", true},    {"Mass Sleep", false},
+			{"Cause Fear", false},     {"Clone", true},         {"Fire Ring", true},     {"Flame Strike", false},
+			{"Magic Storm", false},    {"Poison Field", true},  {"Sleep Field", true},   {"Tremor", false},
+			{"Create Gold", true},     {"Death Bolt", true},    {"Delayed Blast", true}, {"Energy Field", true},
+			{"Energy Mist", true},     {"Mass Charm", false},   {"Mass Might", false},   {"Restoration", false},
+			{"Armageddon", false},     {"Death Vortex", true},  {"Mass Death", false},   {"Invisibility All", false},
+			{"Resurrect", true},       {"Summon", false},       {"Swordstrike", true},   {"Time Stop", false}};
+
+	const char* const reagent_names[8] = {"black pearl",   "blood moss", "nightshade",  "mandrake root",
+										  "garlic", "ginseng",    "spider silk", "sulfurous ash"};
+
+	Spellbook_object* carried_spellbook(Actor* av) {
+		Game_object_vector things;
+		av->get_objects(things, c_any_shapenum, c_any_qual, c_any_framenum);
+		for (Game_object* it : things) {
+			if (it->as_spellbook()) {
+				return it->as_spellbook();
+			}
+		}
+		return nullptr;
+	}
+
+	std::string reagents_of(Spellbook_object* book, int spell, Actor* only_missing = nullptr) {
+		std::string list;
+		for (int r = 0; r < 8; r++) {
+			if ((book->get_reagents(spell) & (1 << r))
+				&& (!only_missing || only_missing->count_objects(842, c_any_qual, r) == 0)) {
+				list += (list.empty() ? "" : ", ") + std::string(reagent_names[r]);
+			}
+		}
+		return list;
+	}
+
+	// Why a spell in the book can't be cast now; "" if it can.
+	std::string why_not_cast(Actor* av, Spellbook_object* book, int spell) {
+		const int circle = spell / 8;
+		if (av->get_level() < circle) {
+			return "needs level " + std::to_string(circle) + ", you are level " + std::to_string(av->get_level());
+		}
+		if (av->get_property(Actor::mana) < circle) {
+			return "needs " + std::to_string(circle) + " mana, you have "
+				   + std::to_string(av->get_property(Actor::mana));
+		}
+		const std::string gone = book->has_ring(av) ? "" : reagents_of(book, spell, av);
+		return gone.empty() ? "" : "no " + gone;
+	}
+
+	// Why the last thing could not be picked up: weight, or no room.
+	std::string why_not_carried(Actor* av, Game_object* item) {
+		const int have = av->get_weight() / 10;
+		const int most = av->get_max_weight();
+		const int more = item->get_weight() / 10;
+		if (most > 0 && have + more > most) {
+			return "too heavy - you carry " + std::to_string(have) + " of "
+				   + std::to_string(most) + " stones";
+		}
+		return "no room left in your pack or hands (you carry " + std::to_string(have)
+			   + " of " + std::to_string(most) + " stones)";
+	}
+
 	// A left click in the corner: puts away whatever waits for one.
 	void push_click() {
 		SDL_Event ev     = {};
@@ -968,6 +1048,22 @@ namespace LLM_agent {
 			os << ',' << json_int("int", av->get_property(Actor::intelligence));
 			os << ',' << json_int("mana", av->get_property(Actor::mana));
 			os << ',' << json_int("food", av->get_property(Actor::food_level));
+			if (Spellbook_object* book = GAME_BG ? carried_spellbook(av) : nullptr) {
+				// The open spellbook, as a player leafs through it.
+				os << ",\"spells\":[";
+				bool first_spell = true;
+				for (int sp = 0; sp < 72; sp++) {
+					if (!book->has_spell(sp)) {
+						continue;
+					}
+					os << (first_spell ? "{" : ",{") << json_str("name", spell_names[sp].name) << ','
+					   << json_int("mana", sp / 8) << ',' << json_bool("aimed", spell_names[sp].aimed) << ','
+					   << json_str("reagents", reagents_of(book, sp)) << ','
+					   << json_str("cannot", why_not_cast(av, book, sp)) << '}';
+					first_spell = false;
+				}
+				os << ']';
+			}
 			// The stats page a player opens before paying a trainer.
 			os << ",\"stats\":{"
 			   << json_int("strength", av->get_property(Actor::strength)) << ','
@@ -2781,7 +2877,8 @@ namespace LLM_agent {
 			// Couldn't carry it - drop it back where the avatar stands.
 			best->set_invalid();
 			best->move(at.tx, at.ty, at.tz);
-			return "{\"ok\":false,\"error\":\"could not carry '" + json_escape(nm) + "'\"}";
+			return "{\"ok\":false,\"error\":\"could not carry '" + json_escape(nm) + "': "
+				   + why_not_carried(av, best) + "\"}";
 		}
 
 		if (type == "take") {
@@ -2965,7 +3062,8 @@ namespace LLM_agent {
 			// Couldn't carry it - drop at feet so it isn't lost.
 			found->set_invalid();
 			found->move(at.tx, at.ty, at.tz);
-			return "{\"ok\":false,\"error\":\"could not carry '" + json_escape(nm) + "'\"}";
+			return "{\"ok\":false,\"error\":\"could not carry '" + json_escape(nm) + "': "
+				   + why_not_carried(av, found) + "\"}";
 		}
 
 		if (type == "drop" || type == "unequip") {
@@ -3480,6 +3578,144 @@ namespace LLM_agent {
 				   + "\",\"kind\":\"container\",\"contents\":[" + items
 				   + "],\"count\":" + std::to_string(n)
 				   + (n == 0 ? ",\"empty\":true" : "") + "}";
+		}
+
+		if (type == "cast") {
+			// Cast a spell from the book you carry, aimed beforehand at a
+			// person or thing ("on") or a spot (on_tx, on_ty).
+			Actor* av = gwin->get_main_actor();
+			Spellbook_object* book = av && GAME_BG ? carried_spellbook(av) : nullptr;
+			if (!book) {
+				return "{\"ok\":false,\"error\":\"you carry no spellbook\"}";
+			}
+			string want;
+			if (!get_string(action_json, "spell", want) || want.empty()) {
+				get_string(action_json, "name", want);
+			}
+			int spell = -1;
+			for (int sp = 0; sp < 72; sp++) {
+				if (lower(spell_names[sp].name) == lower(want)) {
+					spell = sp;
+				}
+			}
+			if (spell < 0 || !book->has_spell(spell)) {
+				return "{\"ok\":false,\"error\":\"your spellbook has no spell called '" + json_escape(want) + "'\"}";
+			}
+			const std::string cannot = why_not_cast(av, book, spell);
+			if (!cannot.empty()) {
+				return "{\"ok\":false,\"error\":\"cannot cast " + std::string(spell_names[spell].name) + ": "
+					   + json_escape(cannot) + "\"}";
+			}
+			const Tile_coord at = av->get_tile();
+			Game_object*     aim = av;
+			std::string      aim_name = "yourself";
+			long             on_tx = -1;
+			long             on_ty = -1;
+			Tile_coord       spot(0, 0, 0);
+			const bool       at_spot = get_int(action_json, "on_tx", on_tx) && get_int(action_json, "on_ty", on_ty);
+			string           on;
+			if (at_spot) {
+				spot = Tile_coord(static_cast<int>(on_tx), static_cast<int>(on_ty), at.tz);
+				spot.fixme();
+				if (spot.distance_2d(at) > 16) {
+					return "{\"ok\":false,\"error\":\"that spot is out of sight\"}";
+				}
+				aim_name = "(" + std::to_string(on_tx) + "," + std::to_string(on_ty) + ")";
+			} else if (get_string(action_json, "on", on) && !on.empty()) {
+				const std::string olow = lower(on);
+				if (olow != "me" && olow != "myself" && olow != "self" && olow != "avatar") {
+					// Nearest person, beast or thing on screen by that name;
+					// people and beasts first.
+					Game_object_vector near_objs;
+					Game_object::find_nearby(near_objs, at, -1, 16, 128);
+					aim       = nullptr;
+					int nd    = 1 << 30;
+					for (Game_object* o : near_objs) {
+						if (!o || o == av) {
+							continue;
+						}
+						Actor*            who = o->as_actor();
+						const std::string l   = lower(who ? person_name(who) : o->get_name());
+						if (l.empty() || l.find(olow) == std::string::npos || (who && who->is_dead())) {
+							continue;
+						}
+						const int d = o->get_tile().distance_2d(at) + (who ? 0 : 1000);
+						if (d < nd) {
+							nd  = d;
+							aim = o;
+							aim_name = who ? person_name(who) : o->get_name();
+						}
+					}
+					if (!aim) {
+						return "{\"ok\":false,\"error\":\"nobody and nothing called '" + json_escape(on)
+							   + "' in sight\"}";
+					}
+				}
+			} else if (spell_names[spell].aimed) {
+				return "{\"ok\":false,\"error\":\"" + std::string(spell_names[spell].name)
+					   + " must be aimed: say on whom or what (on), or where (on_tx, on_ty)\"}";
+			}
+			const int mana0 = av->get_property(Actor::mana);
+			book->do_spell(av, spell, true, false, at_spot ? nullptr : aim, at_spot ? &spot : nullptr);
+			return "{\"ok\":true,\"did\":\"cast\"," + json_str("spell", spell_names[spell].name) + ","
+				   + (spell_names[spell].aimed ? json_str("on", aim_name) + "," : std::string())
+				   + json_int("mana_used", mana0 - av->get_property(Actor::mana)) + ","
+				   + json_int("mana_left", av->get_property(Actor::mana)) + "}";
+		}
+
+		if (type == "search_walls") {
+			// What a player does to find a hidden door: click along the walls
+			// close by. Walls are never listed, so nothing is said of them
+			// until someone stands there and tries.
+			Actor* av = gwin->get_main_actor();
+			if (!av) {
+				return "{\"ok\":false,\"error\":\"no avatar\"}";
+			}
+			const Tile_coord   at = av->get_tile();
+			Game_object_vector objs;
+			Game_object::find_nearby(objs, at, -1, 5, 128);
+			std::vector<std::pair<int, Game_object_shared>> walls;
+			for (Game_object* obj : objs) {
+				if (!obj || obj->as_actor()
+					|| lower(obj->get_name()).find("wall") == std::string::npos) {
+					continue;
+				}
+				const Tile_coord ot = obj->get_tile();
+				if (std::abs(ot.tz - at.tz) > 4
+					|| !(obj->usecode_exists() || obj->get_info().is_door())) {
+					continue;
+				}
+				walls.emplace_back(
+						std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty),
+						obj->shared_from_this());
+			}
+			std::sort(walls.begin(), walls.end(), [](const auto& a, const auto& b) {
+				return a.first < b.first;
+			});
+			for (auto& w : walls) {
+				// Many a wall answers a click; a hidden door is one that moves.
+				Game_object*     wall  = w.second.get();
+				const Tile_coord wt    = wall->get_tile();
+				const int        shape = wall->get_shapenum();
+				const int        frame = wall->get_framenum();
+				wall->activate();
+				const bool moved = wall->get_shapenum() != shape
+								   || wall->get_framenum() != frame
+								   || wall->is_pos_invalid() || !(wall->get_tile() == wt);
+				std::cerr << "search_walls: " << shape << ':' << frame << " q"
+						  << wall->get_quality() << " door " << wall->get_info().is_door()
+						  << " at " << wt.tx << ',' << wt.ty << " moved " << moved
+						  << std::endl;
+				if (moved) {
+					return "{\"ok\":true,\"did\":\"search_walls\",\"found\":true,\"tx\":"
+						   + std::to_string(wt.tx) + ",\"ty\":" + std::to_string(wt.ty)
+						   + ",\"note\":\"the wall at (" + std::to_string(wt.tx) + ","
+						   + std::to_string(wt.ty) + ") is a hidden door; it moved when you "
+						   "pushed it\"}";
+				}
+			}
+			return "{\"ok\":true,\"did\":\"search_walls\",\"found\":false,\"note\":"
+				   "\"pushed the walls within 5 tiles: nothing moved\"}";
 		}
 
 		if (type == "unlock" || type == "use_key") {

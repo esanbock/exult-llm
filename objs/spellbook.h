@@ -54,6 +54,10 @@ public:
 		return this;
 	}
 
+	unsigned short get_reagents(int spell) const {    // Flags, by reagent frame.
+		return reagents[spell];
+	}
+
 	bool has_spell(int spell) {    // Has a spell.
 		const int circle = spell / 8;
 		const int num    = spell % 8;    // # within circle.
@@ -72,14 +76,18 @@ public:
 	}
 
 	// Do the spell.
-	bool do_spell(Actor* act, int spell, bool can_do = false, bool in_combat = false);
+	// 'aim': what to click on when the spell asks for a target.
+	bool do_spell(Actor* act, int spell, bool can_do = false, bool in_combat = false, Game_object* aim = nullptr,
+				  const Tile_coord* aim_spot = nullptr);
 
 	// Do bookmarked spell.
 	bool do_spell(Actor* act, bool in_combat = false) {
 		return bookmark >= 0 ? do_spell(act, bookmark, false, in_combat) : false;
 	}
 
-	static void execute_spell(Actor* act, int spell, bool in_combat = false);
+	static void execute_spell(
+			Actor* act, int spell, bool in_combat = false, Game_object* aim = nullptr,
+			const Tile_coord* aim_spot = nullptr);
 	// Run usecode function.
 	void activate(int event = 1) override;
 	// Write out to IREG file.
