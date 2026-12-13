@@ -494,7 +494,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             "apple") - this double-clicks/consumes it and restores your food.
             Do this when food is low, BEFORE you starve. Things that need a
             target (food, potions) go to YOU; add {"on":"<person>"} to use
-            it on someone else, e.g. {"name":"bread","on":"Iolo"}.
+            it on someone else, e.g. {"name":"bread","on":"Iolo"}. Things you
+            point at a SPOT on the ground take its tile: {"on_tx":N,"on_ty":N}.
   read    - Read a nearby SIGN/readable object OR a book/scroll/document you are
             CARRYING. params: omit=nearest sign, or {"name":"<obj>"} (matches a
             world object or an item in your pack). Returns "text". Use this to

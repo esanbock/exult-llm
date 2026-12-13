@@ -3397,6 +3397,28 @@ namespace LLM_agent {
 				target = found;
 			}
 			Usecode_machine* ucm = gwin->get_usecode();
+			// Aimed at a spot on the ground (an orb that opens a gate there, a
+			// spade): answer the item's question with that tile.
+			long on_tx = -1;
+			long on_ty = -1;
+			if (ucm && get_int(action_json, "on_tx", on_tx) && get_int(action_json, "on_ty", on_ty)) {
+				Tile_coord spot(static_cast<int>(on_tx), static_cast<int>(on_ty), at.tz);
+				spot.fixme();
+				if (spot.distance_2d(at) > 12) {
+					return "{\"ok\":false,\"error\":\"(" + std::to_string(on_tx) + ","
+						   + std::to_string(on_ty) + ") is too far away to point at\"}";
+				}
+				ucm->intercept_click_on_item(nullptr);
+				ucm->intercept_click_on_tile(new Tile_coord(spot));
+				best->activate(Usecode_machine::double_click);
+				const bool asked = ucm->get_intercept_click_on_tile() == nullptr;
+				if (!asked) {
+					ucm->intercept_click_on_tile(nullptr);    // never asked where
+				}
+				return "{\"ok\":true,\"did\":\"use\"," + json_str("object", nm) + ","
+					   + json_int("on_tx", on_tx) + "," + json_int("on_ty", on_ty) + ","
+					   + json_bool("aimed", asked) + "}";
+			}
 			if (ucm) {
 				ucm->intercept_click_on_item(target);
 			}
@@ -4047,6 +4069,11 @@ namespace LLM_agent {
 			if (npc->get_flag(Obj_flags::asleep)
 				|| npc->get_schedule_type() == Schedule::sleep) {
 				d += 10000;
+			}
+			// Nobody named: whoever is here to be met, not the companion who
+			// stands next to us wherever we go.
+			if (name.empty() && npc->is_in_party()) {
+				d += 5000;
 			}
 			if (d < best_d) {
 				best_d = d;
