@@ -27,6 +27,7 @@
 #include "tiles.h"
 #include "tqueue.h"
 
+#include <deque>
 #include <list>
 #include <memory>
 #include <string>
@@ -49,6 +50,20 @@ using Game_object_weak = std::weak_ptr<Game_object>;
  *  Manage special effects.
  */
 class Effects_manager {
+public:
+	// Something said over a speaker's head, kept after it has faded.
+	struct Heard {
+		int              seq;
+		std::string      msg;
+		Game_object_weak speaker;
+		int              dx, dy;    // From the avatar, when it was said.
+	};
+
+private:
+	std::deque<Heard> heard;
+	int               heard_seq = 0;
+	void              note_heard(const char* msg, Game_object* item);
+
 	Game_window*                               gwin;       // Handy pointer.
 	std::list<std::unique_ptr<Special_effect>> effects;    // Sprite effects, projectiles, etc.
 	std::list<std::unique_ptr<Text_effect>>    texts;      // Text snippets.
@@ -72,6 +87,13 @@ public:
 	// Snapshot of on-screen floating text (ambient speech/barks) for the LLM
 	// agent bridge: pairs of (message, speaker-object-or-null).
 	std::vector<std::pair<std::string, Game_object*>> get_active_texts() const;
+
+	// The last things said, oldest first: a bark lasts a second or two, and the
+	// agent looks only between its moves.
+	const std::deque<Heard>& get_heard() const {
+		return heard;
+	}
+
 	// Remove just the weather.
 	void remove_weather_effects(int dist = 0);
 	void remove_usecode_lightning();

@@ -309,6 +309,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   turns_since_progress (int)  - turns since you last made REAL progress (resolved
                                 a quest or met a new person).[[tip]] If this grows large,
                                 what you're doing ISN'T working - change strategy.[[/tip]]
+  hungry                      - who in the party, you included, needs to eat:
+                                HUNGRY at food 9 or less, VERY HUNGRY at 4,
+                                STARVING (losing health) at 0.
   player: {tx,ty (your absolute tile on the world map), elevation, hp, max_hp, hp_pct, gold, food}
                                 GOLD: how much money you have.[[tip]] Check it before
                                 agreeing to BUY something - you cannot afford a
@@ -1227,16 +1230,35 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     # Speech is text over the speaker's head, so it only reaches the player from
     # on screen. The engine reports it from anywhere on the loaded map: the agent
     # "heard" a tavern 130 tiles off, and who was in it.
+    # Everything said since the last turn, not only what is still on screen: a
+    # hungry companion's "When do we eat?" was shown and gone while we walked.
+    _all = state.pop("heard", None)
+    if _all is not None and session is not None:
+        _last = max([a.get("seq", 0) for a in _all], default=0)
+        _upto = session.get("heard_upto")
+        session["heard_upto"] = _last
+        if _upto is not None and _upto <= _last:
+            state["ambient_speech"] = [a for a in _all if a.get("seq", 0) > _upto]
+    # What was said while no prompt went out (a page of speech clicked through).
     heard = []
-    for a in state.get("ambient_speech") or []:
+    for a in ((session or {}).get("heard_unshown") or []) + (state.get("ambient_speech") or []):
         if isinstance(a, dict) and a.get("dx") is not None and "from" not in a:
             dx, dy = a.pop("dx"), a.pop("dy", 0)
+            a.pop("seq", None)
+            a["said"] = str(a.get("said") or "").strip(" @")   # the game's quote marks
             if abs(dx) > _SCREEN_X or abs(dy) > _SCREEN_Y:
                 continue
             a["from"] = _compass(dx, dy) + " tiles away"
-        heard.append(a)
-    if "ambient_speech" in state:
-        state["ambient_speech"] = heard
+        same = next((h for h in heard if (h.get("who"), h.get("said"))
+                     == (a.get("who"), a.get("said"))), None)
+        if same is None:
+            heard.append(dict(a))
+        else:
+            same["times"] = same.get("times", 1) + a.get("times", 1)
+    if "ambient_speech" in state or heard:
+        state["ambient_speech"] = heard[-12:]
+        if session is not None:
+            session["heard_unshown"] = heard[-12:]
 
     # Writing that came up only after the read had been answered, because someone
     # spoke first: it belongs to the read all the same.
@@ -1433,6 +1455,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
     view = {
         "turn": state.get("turn"),
         "turns_since_progress": state.get("turns_since_progress"),
+        # Near the top: your own hunger was a bare number among your stats and
+        # a companion's a word in the party list, and both were overlooked.
+        "hungry": _who_is_hungry(state),
         "player": {
             "tx": p.get("tx"), "ty": p.get("ty"), "tz": p.get("tz", 0),
             "hp": p.get("hp"), "max_hp": p.get("max_hp"),
@@ -1529,8 +1554,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             + (", POISONED" if m.get("poisoned") else "")
             + ((f", food {m.get('food')}" if isinstance(m.get("food"), int)
                 and not _ADVICE else ""))
-            + (", HUNGRY" + _tip(" - feed them: 'use' a food item with \"on\": their name")
-               if isinstance(m.get("food"), int) and m.get("food") <= 9 else "")
+            + (f", {_hunger_word(m.get('food'))}"
+               + _tip(" - feed them: 'use' a food item with \"on\": their name")
+               if _hunger_word(m.get("food")) else "")
             + (", asleep" if m.get("asleep") else "")
             + (", DEAD" if m.get("dead") else "")
             + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
@@ -1994,6 +2020,25 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                   "you_appear_to_be_in", "look_description", "room_description"):
             view.pop(k, None)
     return _render_view(view)
+
+
+def _hunger_word(food) -> str:
+    """The game's own three stages: at 9 a character says he is hungry, at 4
+    that he needs food, at 0 that he is starving (and loses health)."""
+    if not isinstance(food, int) or food > 9:
+        return ""
+    return "STARVING" if food <= 0 else "VERY HUNGRY" if food <= 4 else "HUNGRY"
+
+
+def _who_is_hungry(state: dict) -> str:
+    """Everyone in the party, yourself too, who needs to eat; worst first."""
+    p = state.get("player") or {}
+    who = [("YOU", p.get("food"))] + [
+        (m.get("name") or "?", m.get("food"))
+        for m in state.get("party_members") or [] if not m.get("dead")]
+    return ", ".join(f"{n} {_hunger_word(f)} (food {f})"
+                     for n, f in sorted((w for w in who if _hunger_word(w[1])),
+                                        key=lambda w: w[1]))
 
 
 def _render_view(view: dict) -> str:
@@ -3293,25 +3338,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # NOTE: topics are now authored solely by the LLM (via the add_topic
             # tool) so the topic list reflects its own evolving understanding -
             # we no longer auto-file verbatim dialogue into topics here.
-    if state.get("conversation_in_progress"):
-        # Remember who we're conversing with, to auto-close trivial 'talk to X'
-        # quests when the conversation ends.
-        _cn = session.get("current_npc")
-        if _cn and _cn != "?":
-            session["was_conversing_with"] = _cn
-    else:
+    if not state.get("conversation_in_progress"):
         session.pop("current_topic", None)
         # The talk is over, so the next words are not this person's unless we
         # talk to them again: a bed's "In how many hours shall we wake thee
         # up?" was filed under the blacksmith, with his topics listed below it.
         session["current_npc"] = "?"
-        _wc = session.pop("was_conversing_with", None)
-        if _wc:
-            _done = kb.auto_resolve_talk_quests(_wc)
-            for _t in _done:
-                print(f"[{step:03d}] auto-resolved quest (talked to {_wc}): {_t}")
-            if _done:
-                kb.reset_talk_gate()
 
     _orig_action, _orig_reason = None, None   # set once the model replies
     # --no-guards: nothing below may replace what the model chose. Only steps
@@ -3710,6 +3742,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         except Exception:
             session["explore_bearing"] = None
         _user = summarize_state(state, kb, session.pop("last_look", ""), alert, squeeze)
+        session.pop("heard_unshown", None)     # told now
         # Operator THROTTLE: wait N ms BEFORE sending the request to ollama, to
         # cool the LLM box when it runs hot (spaces out the GPU-heavy inference
         # calls). Default 0 (no effect); live-adjustable 1-1000 ms via the
@@ -3801,9 +3834,18 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _pos = ([_prec.get("tx"), _prec.get("ty")] if _prec
                         else kb.npc_last_pos(_gn))
                 _ppb = state.get("player") or {}
+                if _pos and not _prec:
+                    # Where they were last, unless they are usually somewhere
+                    # else at this hour.
+                    _hb = kb.building_for_person(_gn, state.get("hour"))
+                    if _hb and not (_hb["x0"] <= _pos[0] <= _hb["x1"]
+                                    and _hb["y0"] <= _pos[1] <= _hb["y1"]):
+                        _pos = None
                 _bid = re.fullmatch(r"\s*[Bb](\d+)\s*", _gn)
                 _brec = (kb.buildings.get(f"B{_bid.group(1)}") if _bid
-                         else (None if _pos else kb.building_for_person(_gn)))
+                         else (None if _pos else
+                               kb.building_for_person(_gn, state.get("hour"))
+                               or kb.building_for_person(_gn)))
                 if _brec:
                     # "goto B7", or a person we've seen inside some building.
                     _t = kb.building_target(_brec, _ppb.get("tx", 0), _ppb.get("ty", 0))
@@ -6364,10 +6406,6 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         verb = "opened" if atype == "open" else ("looted" if atype == "loot" else "found items at")
         kb.record_place(f"where I {verb} {tgt}", pp.get("tx", 0), pp.get("ty", 0),
                         kind="marked")
-        # Auto-resolve 'investigate/search/find <subject>' quests now that we've
-        # actually examined/collected that subject.
-        for _t in kb.auto_resolve_examine_quests(str(tgt)):
-            print(f"[{step:03d}] auto-resolved quest (examined {tgt}): {_t}")
 
     p = state.get("player") or {}
     # Clean, aligned TURN LOG line for the driver console window (mirrors the
@@ -6502,8 +6540,8 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
             _ttf = ImageFont.truetype(_FONT_PATH, _FONT_SIZE)
             _measure = lambda s: _ttf.getlength(s)
         except Exception:
-            # ~0.55*fontsize avg advance for Liberation Sans lowercase text.
-            _avg = max(1.0, 0.55 * _FONT_SIZE)
+            # ~0.49*fontsize avg advance for Liberation Sans lowercase text.
+            _avg = max(1.0, 0.49 * _FONT_SIZE)
             _measure = lambda s: len(s) * _avg
 
         def wrap_px(s: str, budget: int, maxlines: int) -> list:

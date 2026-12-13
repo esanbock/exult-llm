@@ -102,6 +102,25 @@ void Effects_manager::add_text(const char* msg, Game_object* item) {
 	//	txt->paint(this);        // Draw it.
 	//	painted = 1;
 	texts.emplace_front(std::make_unique<Text_effect>(msg, item, gwin));
+	note_heard(msg, item);
+}
+
+/**
+ *  Remember what a character says, for the LLM agent bridge.
+ */
+
+void Effects_manager::note_heard(const char* msg, Game_object* item) {
+	Actor* who    = item ? item->as_actor() : nullptr;
+	Actor* avatar = gwin->get_main_actor();
+	if (!who || !avatar || !*msg) {
+		return;
+	}
+	const Tile_coord st = who->get_tile();
+	const Tile_coord pt = avatar->get_tile();
+	heard.push_back({++heard_seq, msg, weak_from_obj(item), st.tx - pt.tx, st.ty - pt.ty});
+	if (heard.size() > 60) {
+		heard.pop_front();
+	}
 }
 
 /**

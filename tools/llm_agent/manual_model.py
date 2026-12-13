@@ -140,6 +140,8 @@ def show(p, keys=(), full=False, system=False):
           f"{v.get('time_of_day')} h{v.get('hour')}  combat={v.get('in_combat')}  "
           f"conv={v.get('conversation_in_progress')}/{v.get('conversation_active')}  "
           f"no-progress {v.get('turns_since_progress')}")
+    if v.get("hungry"):
+        print("HUNGRY:", v["hungry"])
     print("carrying:", ", ".join(pl.get("carrying") or []), "| worn:", pl.get("worn"))
     conv = bool(v.get("conversation_in_progress"))
     base = (("npc_text", "answers", "not_yet_asked_this_npc", "already_asked_this_npc",

@@ -1699,6 +1699,23 @@ namespace LLM_agent {
 		}
 		os << ']';
 
+		// The same, for everything said lately: most barks come and go while
+		// the agent is walking, between two looks ("When do we eat?").
+		os << ',' << "\"heard\":[";
+		if (Effects_manager* eff = gwin->get_effects()) {
+			bool hfirst = true;
+			for (const auto& h : eff->get_heard()) {
+				const auto obj = h.speaker.lock();
+				if (!obj || h.msg == obj->get_name()) {
+					continue;
+				}
+				os << (hfirst ? "" : ",") << '{' << json_int("seq", h.seq) << ',' << json_str("who", person_name(obj.get()))
+				   << ',' << json_str("said", h.msg) << ',' << json_int("dx", h.dx) << ',' << json_int("dy", h.dy) << '}';
+				hfirst = false;
+			}
+		}
+		os << ']';
+
 		// In-game NOTEBOOK: the game's own quest journal (auto-populated as the
 		// story advances when autonotes is on). A human player re-reads this;
 		// surface it so the agent has the canonical record of plot progress.

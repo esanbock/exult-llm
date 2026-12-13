@@ -266,10 +266,13 @@ class KnowledgeBase:
         if q is None:
             # Unknown quest: create it so nothing is lost.
             q = self.quests[self.add_quest(fields.get("title") or qid, qid=_slug(qid))]
+        if fields.get("next_step") and q.get("status") == "done" and not fields.get("status"):
+            q["status"] = "active"          # there is more to do after all
         self._set_plan(q, fields.pop("next_step", ""), fields.pop("where", ""),
                        fields.pop("who", ""), fields.pop("why", ""))
         if fields.get("status") == "done" and q.get("status") != "done":
             self.summary_news.append(f"you finished \"{q.get('title')}\"")
+            q.pop("next", None)
         for k, v in fields.items():
             if k == "notes" and v:
                 q["notes"] = (q.get("notes", "") + ("\n" if q.get("notes") else "") + str(v)).strip()
@@ -471,55 +474,6 @@ class KnowledgeBase:
             del self.quests[key]
             return True
         return False
-
-    def auto_resolve_talk_quests(self, npc: str) -> list:
-        """Conservatively resolve open quests that are simply 'speak to / talk to
-        / ask <npc>' once we've actually had a substantive conversation with that
-        npc. Returns titles resolved. The LLM still owns richer quests; this only
-        closes the trivial 'go talk to X' ones it reliably forgets to close."""
-        if not npc or npc == "?":
-            return []
-        low_npc = npc.lower()
-        verbs = ("speak to", "talk to", "ask ", "meet ", "find and speak",
-                 "consult ", "report to", "return to")
-        resolved = []
-        for q in self.quests.values():
-            if q.get("status") == "done":
-                continue
-            title = (q.get("title") or "").lower()
-            qnpc = (q.get("npc") or "").lower()
-            starts_verb = any(title.startswith(v) for v in verbs)
-            names_npc = low_npc in title or (qnpc and low_npc in qnpc)
-            if starts_verb and names_npc:
-                q["status"] = "done"
-                resolved.append(q.get("title"))
-        return resolved
-
-    def auto_resolve_examine_quests(self, subject: str) -> list:
-        """Resolve open 'investigate/search/examine/find <subject>' quests once
-        the agent has actually searched/looted/examined that subject. `subject`
-        is a name (a body's name, a container, an item, a place). Only closes
-        quests whose ACTION verb is investigate/search/find/examine and whose
-        subject words match - not open-ended quests."""
-        subject = (subject or "").lower().strip()
-        if not subject or len(subject) < 3:
-            return []
-        verbs = ("investigate", "search", "examine", "find", "look at",
-                 "look into", "check", "inspect", "collect")
-        subj_words = self._title_words(subject)
-        resolved = []
-        for q in self.quests.values():
-            if q.get("status") == "done":
-                continue
-            title = (q.get("title") or "").lower()
-            if not any(title.startswith(v) for v in verbs):
-                continue
-            tw = self._title_words(q.get("title", ""))
-            # Match if the examined subject's words overlap the quest's subject.
-            if subj_words and (subj_words & tw):
-                q["status"] = "done"
-                resolved.append(q.get("title"))
-        return resolved
 
     def has_unresolved(self) -> bool:
         return any(q.get("status") != "done" for q in self.quests.values())
@@ -1028,9 +982,33 @@ class KnowledgeBase:
             return (d[0], d[1] + 2 * sy) if on_ns and sy else (d[0] + 2 * sx, d[1])
         return (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
 
-    def building_for_person(self, name: str):
-        """The building we've most often seen this person in."""
+    def usual_places(self, name: str) -> list:
+        """Buildings someone has been seen in, and at what hours."""
+        low, out = (name or "").lower(), []
+        for r in self.buildings.values():
+            hrs = sorted(next((h for w, h in r.get("seen", {}).items() if w.lower() == low), []))
+            if not hrs:
+                continue
+            spans = []
+            for h in hrs:
+                if spans and h == spans[-1][1] + 1:
+                    spans[-1][1] = h
+                else:
+                    spans.append([h, h])
+            when = ", ".join(f"{a}h" if a == b else f"{a}-{b}h" for a, b in spans)
+            out.append(f"{r['id']} {r.get('sign') or r.get('looks_like') or 'building'}: {when}")
+        return out[:6]
+
+    def building_for_person(self, name: str, hour=None):
+        """The building we've most often seen this person in. With an hour:
+        only one they were in about that time of day (people keep hours)."""
         low = (name or "").lower()
+        if hour is not None:
+            near = [(min(min(abs(h - hour), 24 - abs(h - hour)) for h in hrs), -len(hrs), r["id"], r)
+                    for r in self.buildings.values()
+                    for who, hrs in r.get("seen", {}).items() if who.lower() == low and hrs]
+            near = sorted(n for n in near if n[0] <= 1)
+            return near[0][3] if near else None
         best = None
         for r in self.buildings.values():
             for who, hrs in r.get("seen", {}).items():
@@ -1252,6 +1230,9 @@ class KnowledgeBase:
             if pos:
                 town = self.town_at(pos[0], pos[1])
                 who["last_seen"] = f"({pos[0]},{pos[1]})" + (f" in {town}" if town else "")
+            usual = self.usual_places(name)
+            if usual:
+                who["usually_at"] = usual
             if rec.get("overheard"):
                 who["overheard"] = rec["overheard"]
             talk, asked = [], None
@@ -1288,8 +1269,11 @@ class KnowledgeBase:
             for t in r.get("transcript", []):
                 line = str(t.get("said") or "")
                 if pat.search(line):
-                    sents = [x for x in re.split(r"(?<=[.!?])\s+", line) if pat.search(x)]
-                    said.append(f"{n}: {' '.join(sents)[:240]}")
+                    # The sentence that names it and the one after, which often
+                    # says the rest ("It left this morning. It was bound for ...").
+                    sents = re.split(r"(?<=[.!?])\s+", line)
+                    keep = {j for i, x in enumerate(sents) if pat.search(x) for j in (i, i + 1)}
+                    said.append(f"{n}: {' '.join(x for i, x in enumerate(sents) if i in keep)[:300]}")
             said += [f"my note on {n}: {x}" for x in r.get("notes", []) if pat.search(x)]
         said = list(dict.fromkeys(said))
         if said:
