@@ -689,6 +689,9 @@ namespace LLM_agent {
 	std::string g_llm_late_text;
 	std::string g_llm_late_target;
 	int         g_llm_late_count = 0;
+
+	// A far-off place on screen (orrery viewer, crystal ball): when to put it away.
+	Uint64 g_llm_view_until = 0;
 	// The map the avatar is holding up: open flag, the picture taken of it,
 	// and the object whose activation was put off until the reply was sent.
 	bool         g_llm_map_open = false;
@@ -1105,6 +1108,7 @@ namespace LLM_agent {
 		}
 		os << ']';
 		os << ',' << json_bool("map_open", g_llm_map_open);
+		os << ',' << json_bool("viewing", g_llm_view_until != 0);
 		if (g_llm_late_count > 0) {
 			os << ",\"late_read\":{" << json_int("count", g_llm_late_count) << ',' << json_str("target", g_llm_late_target)
 			   << ',' << json_str("text", g_llm_late_text) << '}';
@@ -4404,6 +4408,68 @@ void LLM_agent_set_last_sign_text(const std::string& text) {
 	if (LLM_agent::Agent_replied_early() && !text.empty()) {
 		LLM_agent::g_llm_late_text = text;
 		LLM_agent::g_llm_late_count++;
+		LLM_agent::push_click();
+	}
+}
+
+// A crystal ball or the orrery viewer shows tile (tx,ty) of the map now in use,
+// and waits for a click. Keep it up long enough to be seen, and tell what is in it.
+void LLM_agent_view_opened(int tx, int ty, int tiles_w, int tiles_h) {
+	if (!LLM_agent::Agent_server_running()) {
+		return;
+	}
+	// The click that "use" queued would close it at once.
+	SDL_FlushEvents(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_EVENT_MOUSE_BUTTON_UP);
+	LLM_agent::g_llm_view_until = SDL_GetTicks() + 7000;
+
+	Game_object_vector things;
+	const Tile_coord   centre(tx, ty, 0);
+	Game_object::find_nearby(things, centre, -1, std::max(tiles_w, tiles_h) / 2, 0);
+	struct Seen {
+		int         dist;
+		std::string text;
+	};
+	std::vector<Seen> seen;
+	for (Game_object* o : things) {
+		if (!o || o->is_egg()) {
+			continue;
+		}
+		const std::string name = o->get_name();
+		const Tile_coord  t    = o->get_tile();
+		const int         dx   = t.tx - tx;
+		const int         dy   = t.ty - ty;
+		if (name.empty() || std::abs(dx) > tiles_w / 2 || std::abs(dy) > tiles_h / 2) {
+			continue;
+		}
+		std::string where;
+		if (dy) {
+			where += std::to_string(std::abs(dy)) + (dy < 0 ? "N" : "S");
+		}
+		if (dx) {
+			where += (where.empty() ? "" : " ") + std::to_string(std::abs(dx)) + (dx < 0 ? "W" : "E");
+		}
+		seen.push_back({dx * dx + dy * dy, name + " " + (where.empty() ? std::string("in the middle") : where)});
+	}
+	std::sort(seen.begin(), seen.end(), [](const Seen& a, const Seen& b) {
+		return a.dist < b.dist;
+	});
+	std::string text;
+	for (size_t i = 0; i < seen.size() && i < 24; i++) {
+		text += (i ? ", " : "") + seen[i].text;
+	}
+	LLM_agent::g_llm_late_target = "view";
+	LLM_agent::g_llm_late_text   = text.empty() ? "nothing with a name" : text;
+	LLM_agent::g_llm_late_count++;
+}
+
+void LLM_agent_view_closed() {
+	LLM_agent::g_llm_view_until = 0;
+}
+
+// Called every frame, also while the game waits for a click.
+void LLM_agent_view_tick() {
+	if (LLM_agent::g_llm_view_until && SDL_GetTicks() >= LLM_agent::g_llm_view_until) {
+		LLM_agent::g_llm_view_until = SDL_GetTicks() + 1000;    // again, if somebody took the click
 		LLM_agent::push_click();
 	}
 }

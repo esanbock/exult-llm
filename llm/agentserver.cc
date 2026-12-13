@@ -81,6 +81,9 @@ using std::cerr;
 using std::endl;
 using std::string;
 
+// Defined in llm/agent.cc: puts away a far-off view that has been up long enough.
+void LLM_agent_view_tick();
+
 namespace {
 
 	constexpr int kDefaultPort = 45999;
@@ -356,6 +359,7 @@ namespace LLM_agent {
 		if (!g_running.load()) {
 			return;
 		}
+		LLM_agent_view_tick();
 		if (g_current && !g_current->replied) {
 			// Signs and the like close by themselves at once: give them time.
 			if (std::chrono::steady_clock::now() - g_current->since < std::chrono::milliseconds(1500)) {

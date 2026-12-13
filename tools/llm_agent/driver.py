@@ -1261,10 +1261,17 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         seen = session.get("late_read_seen")
         session["late_read_seen"] = late.get("count")
         if late.get("text") and seen is not None and late.get("count") != seen:
-            session["last_look"] = f'The {late.get("target")} reads: "{late["text"]}"'
-            if kb is not None:
-                kb.note_observation(f'read {late.get("target")}: "{late["text"][:160]}"', kind="read")
-            print(f"[read] {late.get('target')}: {late['text']!r} (after an interruption)")
+            if late.get("target") == "view":
+                session["last_look"] = ("You were shown another place, far from here. In it, "
+                                        "counted in tiles from its middle: " + late["text"])
+                if kb is not None:
+                    kb.note_observation(f'saw a far-off place: {late["text"][:160]}', kind="read")
+                print(f"[view] {late['text']}")
+            else:
+                session["last_look"] = f'The {late.get("target")} reads: "{late["text"]}"'
+                if kb is not None:
+                    kb.note_observation(f'read {late.get("target")}: "{late["text"][:160]}"', kind="read")
+                print(f"[read] {late.get('target')}: {late['text']!r} (after an interruption)")
     elif session is not None:
         session["late_read_seen"] = 0
 
@@ -2933,6 +2940,13 @@ def _explore_far(state: dict, session: dict, wedged: bool) -> dict:
 
 def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -> None:
     state = exult.observe()
+    # A far-off place is on screen (orrery viewer, crystal ball). It puts itself
+    # away after a few seconds; till then there is nothing to do.
+    for _ in range(15):
+        if not state.get("viewing"):
+            break
+        time.sleep(1)
+        state = exult.observe()
     try:
         _apply_perception(state, kb, session)
     except Exception as _pe:

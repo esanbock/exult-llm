@@ -96,6 +96,9 @@ void LLM_agent_set_last_sign_text(const std::string& text);
 // Defined in llm/agent.cc. The agent's map stays up until the agent puts it
 // away: note that it is open (and keep a picture of it), then that it closed.
 void LLM_agent_map_opened();
+// The same for a far-off place (orrery viewer, crystal ball), which closes by itself.
+void LLM_agent_view_opened(int tx, int ty, int tiles_w, int tiles_h);
+void LLM_agent_view_closed();
 void LLM_agent_map_closed();
 #endif
 
@@ -1888,8 +1891,14 @@ USECODE_INTRINSIC(display_area) {
 		sman->paint_shape(topx + sprite->get_xleft(), topy + sprite->get_yabove(), sprite, true);
 		gwin->set_in_dungeon(save_dungeon);
 		gwin->show();
+#ifdef USE_LLM_AGENT
+		LLM_agent_view_opened(tx, ty, 320 / c_tilesize, 200 / c_tilesize);
+#endif
 		// Wait for click.
 		Get_click(x, y, Mouse::hand, nullptr, false, nullptr);
+#ifdef USE_LLM_AGENT
+		LLM_agent_view_closed();
+#endif
 
 		// BG orrery viewer needs this because it also calls UI_view_tile:
 		gwin->center_view(gwin->get_main_actor()->get_tile());
