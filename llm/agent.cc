@@ -991,6 +991,11 @@ namespace LLM_agent {
 		return nullptr;
 	}
 
+	// A companion on screen: a player opens their pack from where he stands.
+	bool with_us(Actor* av, Actor* who) {
+		return who->get_tile().distance_2d(av->get_tile()) <= 16;
+	}
+
 	// "you are not carrying a hammer", and who is.
 	std::string not_carrying(Game_window* gwin, const std::string& wanted) {
 		std::string msg = "you are not carrying '" + wanted + "'";
@@ -2427,9 +2432,24 @@ namespace LLM_agent {
 				std::transform(l.begin(), l.end(), l.begin(), ::tolower);
 				return !l.empty() && l.find(wlow) != std::string::npos;
 			};
-			// Search: avatar's own inventory first, then nearby containers.
+			// On whom: the Avatar, or a companion ("who").
+			Actor* const leader = av;
+			string       who;
+			if (get_string(action_json, "who", who) && !who.empty() && lower(who) != "me" && lower(who) != "avatar") {
+				av = companion(gwin, lower(who));
+				if (!av) {
+					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(who) + "'\"}";
+				}
+				if (!with_us(leader, av)) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(av)) + " is too far away\"}";
+				}
+			}
+			// Search: the wearer's own things first, then yours, then nearby.
 			std::vector<Container_game_object*> roots;
 			roots.push_back(av);    // Actor is-a container
+			if (av != leader) {
+				roots.push_back(leader);
+			}
 			const Tile_coord   at = av->get_tile();
 			Game_object_vector nearobjs;
 			Game_object::find_nearby(nearobjs, at, -1, 3, 128);
@@ -2495,7 +2515,8 @@ namespace LLM_agent {
 						old->move(at.tx, at.ty, at.tz);
 					}
 					if (on) {
-						return "{\"ok\":true,\"did\":\"equip\",\"item\":\"" + json_escape(nm) + "\",\"slot\":"
+						return "{\"ok\":true,\"did\":\"equip\",\"who\":\"" + std::string(av == leader ? "you" : json_escape(person_name(av)))
+							   + "\",\"item\":\"" + json_escape(nm) + "\",\"slot\":"
 							   + std::to_string(best)
 							   + (old ? ",\"note\":\"put away: " + json_escape(old->get_name()) + "\"" : std::string()) + "}";
 					}
@@ -3082,14 +3103,15 @@ namespace LLM_agent {
 			const std::string wlow = lower(want);
 			Actor*            holder = av;
 			string            from;
-			if (type == "drop" && get_string(action_json, "from", from) && !from.empty()) {
+			if ((get_string(action_json, "from", from) || get_string(action_json, "who", from)) && !from.empty()
+				&& lower(from) != "me" && lower(from) != "avatar") {
 				holder = companion(gwin, lower(from));
 				if (!holder) {
 					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(from) + "'\"}";
 				}
-				if (!Fast_pathfinder_client::is_grabable(av, holder)) {
+				if (!with_us(av, holder)) {
 					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(holder))
-						   + " is out of reach - stand next to them\"}";
+						   + " is too far away\"}";
 				}
 			}
 			Game_object* found = carried_item(holder, wlow);
@@ -3133,7 +3155,7 @@ namespace LLM_agent {
 			found->remove_this(&keep);   // detach (also un-readies if worn)
 			if (type == "unequip") {
 				// Put it back into the pack rather than the ground.
-				if (put_in_pack(av, found)) {
+				if (put_in_pack(holder, found)) {
 					return "{\"ok\":true,\"did\":\"unequip\",\"item\":\""
 						   + json_escape(nm) + "\"}";
 				}
@@ -4066,9 +4088,9 @@ namespace LLM_agent {
 				if (!giver) {
 					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(from) + "'\"}";
 				}
-				if (!Fast_pathfinder_client::is_grabable(av, giver)) {
+				if (!with_us(av, giver)) {
 					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(giver))
-						   + " is out of reach - stand next to them\"}";
+						   + " is too far away\"}";
 				}
 				Game_object* thing = carried_item(giver, ilow);
 				if (!thing) {
@@ -4112,7 +4134,7 @@ namespace LLM_agent {
 				}
 				const Tile_coord ot = a->get_tile();
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d <= 4 && d < nbest) {
+				if ((d <= 4 || (!tlow.empty() && a->get_party_id() >= 0 && with_us(av, a))) && d < nbest) {
 					nbest = d;
 					npc = a;
 				}

@@ -489,8 +489,10 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   inventory - Report YOUR worn/carried items AND a "party" list of what each
             companion wears, wields and carries (so you can balance food/gear across the party).
             params: none. (Your own worn/carrying is also shown each turn.)
-  equip   - Wear/wield an item (auto-placed in its slot). params: {"name":"<item>"}.
-  unequip - Take a worn item off, back into your pack. params: {"name":"<item>"}.
+  equip   - Wear/wield an item (auto-placed in its slot). params: {"name":"<item>"};
+            optional "who":"<companion>" = they wear it, not you.
+  unequip - Take a worn item off, back into the pack. params: {"name":"<item>"};
+            optional "who":"<companion>" = something they wear.
   drop    - Put a carried/worn item down at your feet, or on a spot in reach.
             params: {"name":"<item>"}; optional "tx","ty" = the tile to lay it
             on, "from":"<companion>" = something of theirs.
