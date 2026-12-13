@@ -1254,6 +1254,20 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     if "ambient_speech" in state:
         state["ambient_speech"] = heard
 
+    # Writing that came up only after the read had been answered, because someone
+    # spoke first: it belongs to the read all the same.
+    late = state.get("late_read")
+    if isinstance(late, dict) and session is not None:
+        seen = session.get("late_read_seen")
+        session["late_read_seen"] = late.get("count")
+        if late.get("text") and seen is not None and late.get("count") != seen:
+            session["last_look"] = f'The {late.get("target")} reads: "{late["text"]}"'
+            if kb is not None:
+                kb.note_observation(f'read {late.get("target")}: "{late["text"][:160]}"', kind="read")
+            print(f"[read] {late.get('target')}: {late['text']!r} (after an interruption)")
+    elif session is not None:
+        session["late_read_seen"] = 0
+
     if kb is not None:
         ids = kb.npc_ids
         for n in state.get("nearby") or []:
@@ -6304,6 +6318,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         for r in _near:
                             if _bd(r) == min(_bd(x) for x in _near):
                                 r["sign"] = " ".join(_txt.replace("/", " ").split()).title()
+                elif isinstance(result, dict) and result.get("interrupted"):
+                    outcome = " -> someone speaks up as you read"
                 else:
                     outcome = " -> (sign had no readable text)"
             else:

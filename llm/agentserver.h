@@ -41,6 +41,8 @@ namespace LLM_agent {
 	// Service pending connections/requests without blocking.  Safe to call
 	// even if the server failed to start (no-op in that case).
 	void Agent_server_poll();
+	// True if the request now being handled got its answer early (below).
+	bool Agent_replied_early();
 
 	// Shut the server down and release resources.
 	void Agent_server_close();

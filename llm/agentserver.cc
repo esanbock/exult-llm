@@ -338,9 +338,32 @@ namespace LLM_agent {
 		return true;
 	}
 
+	// The request being handled on the game thread. Carrying it out can set off
+	// a conversation (a companion remarks on what you did), and the engine then
+	// stays inside it, polling us from its own loop, until it has been answered:
+	// by a client that is still waiting for THIS reply. So it is answered early.
+	struct Request_in_progress {
+		std::chrono::steady_clock::time_point since   = std::chrono::steady_clock::now();
+		bool                                  replied = false;
+	};
+	static Request_in_progress* g_current = nullptr;
+
+	bool Agent_replied_early() {
+		return g_current && g_current->replied;
+	}
+
 	void Agent_server_poll() {
 		if (!g_running.load()) {
 			return;
+		}
+		if (g_current && !g_current->replied) {
+			// Signs and the like close by themselves at once: give them time.
+			if (std::chrono::steady_clock::now() - g_current->since < std::chrono::milliseconds(1500)) {
+				return;
+			}
+			g_current->replied = true;
+			queue_reply("{\"ok\":true,\"interrupted\":true,\"note\":\"it set something off: someone speaks, "
+						"or something is shown\"}");
 		}
 		// Drain a SMALL number of requests per poll so agent action processing
 		// (which runs here on the main thread) can never consume much of any
@@ -349,7 +372,14 @@ namespace LLM_agent {
 		int budget = 2;
 		string line;
 		while (budget-- > 0 && pop_request(line)) {
-			const string reply = LLM_agent::handle_request(line);
+			Request_in_progress        req;
+			Request_in_progress* const outer = g_current;
+			g_current                        = &req;
+			const string reply               = LLM_agent::handle_request(line);
+			g_current                        = outer;
+			if (req.replied) {
+				continue;    // Answered while it was still going on.
+			}
 			if (reply.rfind("@TALK@", 0) == 0) {
 				// Conversation: ack now so the client can send "answer" actions,
 				// then run the (blocking) conversation. begin_conversation

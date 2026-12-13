@@ -28,6 +28,7 @@
 #include "actions.h"
 #include "paths.h"
 #include "agent.h"
+#include "agentserver.h"
 
 #include "actors.h"
 #include "schedule.h"
@@ -683,6 +684,11 @@ namespace LLM_agent {
 	// "read" action can return it even though the sign gump is modal and
 	// auto-dismissed.
 	std::string g_llm_last_sign_text;
+	// Text that came up only after "read" had been answered (a companion spoke
+	// first), counted so the client can tell a new one.
+	std::string g_llm_late_text;
+	std::string g_llm_late_target;
+	int         g_llm_late_count = 0;
 	// The map the avatar is holding up: open flag, the picture taken of it,
 	// and the object whose activation was put off until the reply was sent.
 	bool         g_llm_map_open = false;
@@ -838,6 +844,18 @@ namespace LLM_agent {
 			return true;
 		}
 		return av->add(item, false, true);
+	}
+
+	// A left click in the corner: puts away whatever waits for one.
+	void push_click() {
+		SDL_Event ev     = {};
+		ev.type          = SDL_EVENT_MOUSE_BUTTON_DOWN;
+		ev.button.button = SDL_BUTTON_LEFT;
+		ev.button.x      = 10;
+		ev.button.y      = 10;
+		SDL_PushEvent(&ev);
+		ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
+		SDL_PushEvent(&ev);
 	}
 
 	std::string lower(std::string s) {
@@ -1087,6 +1105,10 @@ namespace LLM_agent {
 		}
 		os << ']';
 		os << ',' << json_bool("map_open", g_llm_map_open);
+		if (g_llm_late_count > 0) {
+			os << ",\"late_read\":{" << json_int("count", g_llm_late_count) << ',' << json_str("target", g_llm_late_target)
+			   << ',' << json_str("text", g_llm_late_text) << '}';
+		}
 		if (g_llm_map_open && !g_llm_map_shot.empty()) {
 			os << ',' << json_str("map_image", g_llm_map_shot);
 		}
@@ -2505,16 +2527,8 @@ namespace LLM_agent {
 			extern std::string g_llm_last_sign_text;
 			g_llm_last_sign_text.clear();
 			// Inject a left mouse click so the modal Get_click returns at once.
-			{
-				SDL_Event ev = {};
-				ev.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
-				ev.button.button = SDL_BUTTON_LEFT;
-				ev.button.x = 10;
-				ev.button.y = 10;
-				SDL_PushEvent(&ev);
-				ev.type = SDL_EVENT_MOUSE_BUTTON_UP;
-				SDL_PushEvent(&ev);
-			}
+			push_click();
+			g_llm_late_target = nm;
 			best->activate();    // shows the sign, caches text, click dismisses it
 			const std::string text = g_llm_last_sign_text;
 			return "{\"ok\":true,\"did\":\"read\",\"target\":\""
@@ -4375,6 +4389,13 @@ namespace LLM_agent {
 // text without needing the LLM_agent namespace.
 void LLM_agent_set_last_sign_text(const std::string& text) {
 	LLM_agent::g_llm_last_sign_text = text;
+	// Somebody spoke before the writing came up: "read" has been answered, and
+	// its click went to the speech.
+	if (LLM_agent::Agent_replied_early() && !text.empty()) {
+		LLM_agent::g_llm_late_text = text;
+		LLM_agent::g_llm_late_count++;
+		LLM_agent::push_click();
+	}
 }
 
 void LLM_agent_map_opened() {
