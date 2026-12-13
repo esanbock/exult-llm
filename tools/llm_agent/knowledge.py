@@ -141,6 +141,13 @@ class KnowledgeBase:
                 data = json.load(f)
             kb.quests = dict(data.get("quests", {}))
             kb.npcs = dict(data.get("npcs", {}))
+            # "Lord_British" is how the game data spells it: the same person as
+            # "Lord British", so keep one record (the one with the talks in it).
+            for _old in [n for n in kb.npcs if "_" in n]:
+                _rec, _name = kb.npcs.pop(_old), _old.replace("_", " ")
+                _have = kb.npcs.get(_name)
+                if not _have or _rec.get("times_talked", 0) > _have.get("times_talked", 0):
+                    kb.npcs[_name] = dict(_rec, name=_name)
             kb.topics = dict(data.get("topics", {}))
             kb.searched_empty = dict(data.get("searched_empty", {}))
             kb.lifetime_activity = dict(data.get("lifetime_activity", {}) or {})

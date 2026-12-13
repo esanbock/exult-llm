@@ -68,6 +68,14 @@
 
 using std::string;
 
+// A person's name as people say it: the game data has "Lord_British", and the
+// agent kept one set of notes on him and another on "Lord British".
+static string person_name(const Game_object* who) {
+	string name = who->get_name();
+	std::replace(name.begin(), name.end(), '_', ' ');
+	return name;
+}
+
 // Start the Avatar walking a path AND have the party come along. A mouse-driven
 // walk sets this on the action (Game_window::start_actor); walk_path_to_tile
 // alone does not, so the companions stood where they were while the agent
@@ -970,7 +978,7 @@ namespace LLM_agent {
 					m->follow(av);
 				}
 				const Tile_coord mt = m->get_tile();
-				os << (i ? "," : "") << '{' << json_str("name", m->get_name()) << ','
+				os << (i ? "," : "") << '{' << json_str("name", person_name(m)) << ','
 				   << json_int("dx", mt.tx - at.tx) << ',' << json_int("dy", mt.ty - at.ty)
 				   << ',' << json_int("hp", m->get_property(Actor::health)) << ','
 				   << json_int("max_hp", m->get_property(Actor::strength)) << ','
@@ -1074,7 +1082,7 @@ namespace LLM_agent {
 				}
 				first = false;
 				os << '{';
-				os << json_str("name", npc->get_name());
+				os << json_str("name", person_name(npc));
 				os << ',' << json_int("num", npc->get_npc_num());
 				os << ',' << json_int("tx", nt.tx);
 				os << ',' << json_int("ty", nt.ty);
@@ -1511,7 +1519,7 @@ namespace LLM_agent {
 					if (txt == speaker->get_name()) {
 						continue;
 					}
-					std::string who = act->get_name();
+					std::string who = person_name(act);
 					if (!afirst) {
 						os << ',';
 					}
@@ -1585,6 +1593,25 @@ namespace LLM_agent {
 			&& type != "screenshot" && type != "play_music") {
 			return "{\"ok\":false,\"error\":\"you are holding your map open - "
 				   "'close' it first\",\"map_open\":true}";
+		}
+		// Knocked out, asleep or paralyzed, the Avatar can do nothing: the
+		// game ignores a player's clicks then, so it ignores these too.
+		{
+			static const std::set<string> body{
+					"attack",  "equip", "unequip", "feed",   "heal",    "loot",
+					"read",    "take",  "pickup",  "drop",   "goto",    "move",
+					"open",    "use",   "unlock",  "use_key", "give",   "descend"};
+			Actor* const me = gwin->get_main_actor();
+			if (me && body.count(type) && !me->can_act()) {
+				const int hp = me->get_property(static_cast<int>(Actor::health));
+				return string("{\"ok\":false,\"cannot_act\":true,\"error\":\"you cannot ") + type
+					   + ": you are "
+					   + (me->is_dead() ? "dead"
+						  : hp <= 0     ? "unconscious (health " + std::to_string(hp) + ")"
+						  : me->get_flag(Obj_flags::paralyzed) ? "paralyzed"
+															   : "asleep")
+					   + "\"}";
+			}
 		}
 		{
 			Usecode_machine* uc = gwin->get_usecode();
@@ -1759,7 +1786,7 @@ namespace LLM_agent {
 				if (!npc || npc == av || npc->is_dead() || npc->is_in_party()) {
 					continue;
 				}
-				const std::string nm = npc->get_name();
+				const std::string nm = person_name(npc);
 				if (!wlow.empty()) {
 					std::string nlow = nm;
 					std::transform(nlow.begin(), nlow.end(), nlow.begin(), ::tolower);
@@ -1787,7 +1814,7 @@ namespace LLM_agent {
 					   + std::string(wlow.empty() ? "hostile creature" : "such target")
 					   + " nearby to attack\"}";
 			}
-			const std::string tnm = best->get_name();
+			const std::string tnm = person_name(best);
 			// Target it and ensure combat mode is engaged so we actually fight.
 			av->set_target(best, true);
 			if (!gwin->in_combat()) {
@@ -1909,7 +1936,7 @@ namespace LLM_agent {
 					}
 					if (!pfirst) { inv << ','; }
 					pfirst = false;
-					inv << "{\"name\":\"" << json_escape(pm->get_name()) << "\",\"carried\":[";
+					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"carried\":[";
 					Container_game_object* ppack = pm->get_readied(backpack)
 							? pm->get_readied(backpack)->as_container() : nullptr;
 					bool mfirst = true; int mcount = 0;
@@ -2695,7 +2722,7 @@ namespace LLM_agent {
 						if (!npc || npc == av) {
 							continue;
 						}
-						std::string nlow = npc->get_name();
+						std::string nlow = person_name(npc);
 						std::transform(nlow.begin(), nlow.end(), nlow.begin(), ::tolower);
 						if (nlow.find(wlow) == std::string::npos) {
 							continue;
@@ -3299,7 +3326,7 @@ namespace LLM_agent {
 				std::vector<Actor*> people;
 				gwin->get_nearby_npcs(people);
 				for (Actor* a : people) {
-					std::string l = a ? a->get_name() : std::string();
+					std::string l = a ? person_name(a) : std::string();
 					std::transform(l.begin(), l.end(), l.begin(), ::tolower);
 					if (a && !l.empty() && l.find(olow) != std::string::npos) {
 						found = a;
@@ -3409,7 +3436,7 @@ namespace LLM_agent {
 					continue;
 				}
 				if (!tlow.empty()) {
-					std::string l = a->get_name();
+					std::string l = person_name(a);
 					std::transform(l.begin(), l.end(), l.begin(), ::tolower);
 					if (l.find(tlow) == std::string::npos) {
 						continue;
@@ -3457,7 +3484,7 @@ namespace LLM_agent {
 					   + json_escape(ilow) + "'\"}";
 			}
 			const std::string inm = item->get_name();
-			const std::string tnm = npc->get_name();
+			const std::string tnm = person_name(npc);
 			// Trigger the item's usecode with the NPC as the intercepted target
 			// (this is how a gift/hand-over fires quest logic), then transfer it.
 			Usecode_machine* uc = gwin->get_usecode();
@@ -3895,7 +3922,7 @@ namespace LLM_agent {
 					if (!who.empty()) {
 						who += ',';
 					}
-					who += "\"" + json_escape(a->get_name()) + "\"";
+					who += "\"" + json_escape(person_name(a)) + "\"";
 				}
 				// Notable contents first (containers, beds, work gear), max 14.
 				std::vector<std::pair<std::string, int>> items(contents.begin(), contents.end());
@@ -3970,7 +3997,7 @@ namespace LLM_agent {
 			}
 			if (!name.empty()) {
 				// Case-insensitive substring match on the NPC's name.
-				string nm = npc->get_name();
+				string nm = person_name(npc);
 				string a  = nm;
 				string b  = name;
 				std::transform(a.begin(), a.end(), a.begin(), ::tolower);
@@ -4014,6 +4041,10 @@ namespace LLM_agent {
 					   "game (a map, a sign or a scene) - 'talk' does nothing yet.\"}";
 			}
 		}
+		if (Actor* me = Game_window::get_instance()->get_main_actor(); me && !me->can_act()) {
+			return "{\"ok\":false,\"cannot_act\":true,\"error\":\"you cannot talk: you are "
+				   "unconscious, asleep or paralyzed\"}";
+		}
 		if (talk_target(name)) {
 			return string();
 		}
@@ -4026,19 +4057,19 @@ namespace LLM_agent {
 		Actor* av = gwin ? gwin->get_main_actor() : nullptr;
 		for (Actor* a : npcs) {
 			if (a && a != av && !a->is_dead() && npc_out_of_sight(a) && !name.empty()) {
-				std::string l = a->get_name();
+				std::string l = person_name(a);
 				std::string w = name;
 				std::transform(l.begin(), l.end(), l.begin(), ::tolower);
 				std::transform(w.begin(), w.end(), w.begin(), ::tolower);
 				if (l.find(w) != std::string::npos) {
 					return "{\"ok\":false,\"error\":\"" + json_escape(
-							"You can't see " + a->get_name() + " from out here - "
+							"You can't see " + person_name(a) + " from out here - "
 							"they are inside a building. Go in through its door "
 							"first, then talk.") + "\"}";
 				}
 			}
 			if (a && a != av && !a->is_dead() && !a->get_name().empty() && !npc_out_of_sight(a)) {
-				seen += (seen.empty() ? "" : ", ") + a->get_name();
+				seen += (seen.empty() ? "" : ", ") + person_name(a);
 			}
 		}
 		return "{\"ok\":false,\"error\":\"" + json_escape(
