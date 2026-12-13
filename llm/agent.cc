@@ -1841,13 +1841,21 @@ namespace LLM_agent {
 			if (advance <= 0) {
 				advance += 24;    // next day
 			}
-			clk->set_hour(static_cast<int>(target));
+			// Hour by hour, as the game's own clock does it: the day moves on at
+			// midnight, people change what they are doing, wounds mend and the
+			// party gets hungry. (Setting the hour alone sent the clock BACK
+			// when the target was tomorrow.)
 			clk->set_minute(0);
+			for (int i = 0; i < advance; i++) {
+				clk->increment(60);
+				gwin->mend_npcs();
+				Actor*    party[16];
+				const int cnt = gwin->get_party(party, 1);
+				for (int j = 0; j < cnt; j++) {
+					party[j]->use_food();
+				}
+			}
 			clk->set_palette();    // refresh day/night lighting
-			// Re-evaluate NPC schedules for the new hour so sleepers wake and
-			// townsfolk move to their daytime activities (setting the clock
-			// alone does not transition schedules).
-			gwin->schedule_npcs(static_cast<int>(target));
 			return std::string("{\"ok\":true,\"did\":\"wait_until\",")
 				   + json_int("hour", static_cast<int>(target)) + ","
 				   + json_int("advanced_hours", advance) + "}";
