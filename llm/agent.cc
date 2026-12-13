@@ -1855,6 +1855,7 @@ namespace LLM_agent {
 						  || has("body") || has("victim") || has("corpse")
 						  || has("chest") || has("key") || has("scroll")
 						  || has("book") || has("note") || has("letter")
+						  || has("document") || has("parchment")
 						  || has("gold") || has("gem") || has("ring")
 						  || has("statue") || has("gargoyle") || has("jewel")
 						  || has("potion") || has("wand") || has("sword")
@@ -3141,6 +3142,11 @@ namespace LLM_agent {
 			// clicks it wherever it hangs); 4 tiles missed signs hanging a
 			// few tiles off the road.
 			Game_object::find_nearby(objs, at, -1, 12, 128);
+			// The one at the tile given, where there are several.
+			long read_tx = at.tx;
+			long read_ty = at.ty;
+			get_int(action_json, "tx", read_tx);
+			get_int(action_json, "ty", read_ty);
 			Game_object* best   = nullptr;
 			int          best_d = 1 << 30;
 			for (Game_object* obj : objs) {
@@ -3169,7 +3175,7 @@ namespace LLM_agent {
 					continue;
 				}
 				const Tile_coord ot = obj->get_tile();
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				const int d = std::abs(ot.tx - static_cast<int>(read_tx)) + std::abs(ot.ty - static_cast<int>(read_ty));
 				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
