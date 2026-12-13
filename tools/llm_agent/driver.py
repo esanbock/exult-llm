@@ -2372,6 +2372,19 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
     if (action.get("type") in ("use", "take", "pickup", "drop", "equip", "read")
             and action.get("item") and not action.get("name")):
         action["name"] = action.pop("item")
+    if action.get("type") == "answer" and not any(
+            k in action for k in ("text", "index", "number")):
+        for _akey in ("value", "answer", "option", "choice", "topic", "say", "name"):
+            if isinstance(action.get(_akey), str) and action[_akey]:
+                action["text"] = action.pop(_akey)
+                break
+    # "talk" without a name goes to whoever is nearest: {"type":"talk",
+    # "npc":"Rutherford"} had the waitress answer.
+    if action.get("type") == "talk" and not action.get("name"):
+        for _nkey in ("npc", "who", "person", "target", "to"):
+            if isinstance(action.get(_nkey), str) and action[_nkey]:
+                action["name"] = action.pop(_nkey)
+                break
     return (reason, action)
 
 
@@ -6799,6 +6812,13 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     # Enemies already here when we set out don't stop us: we may be fleeing.
     _known = {n.get("id") for n in state.get("nearby") or [] if n.get("hostile")}
     hp = pp.get("hp") or 0
+
+    def badly(st) -> dict:
+        """Companions near death: name -> (health, full health)."""
+        return {m.get("name"): (m.get("hp") or 0, m.get("max_hp") or 0)
+                for m in st.get("party_members") or []
+                if (m.get("hp") or 0) * 3 <= (m.get("max_hp") or 0)}
+    _badly = badly(state)
     _end = time.time() + 420
 
     def plan(pt) -> bool:
@@ -6815,7 +6835,11 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             w["at"] = at = (q.get("tx"), q.get("ty"))
             still = still + 1 if at == last and not st.get("moving") else 0
             last = at
-            foe = next((n.get("name") for n in st.get("nearby") or [] if n.get("hostile")
+            hurt = next((f"{m} is badly hurt, {h} of {full} health"
+                         for m, (h, full) in badly(st).items() if m not in _badly), None)
+            foe = next((str(n.get("name")) + " is "
+                        + (f"attacking {n['attacking']}" if n.get("attacking") else "near")
+                        for n in st.get("nearby") or [] if n.get("hostile")
                         and n.get("id") not in _known
                         and n.get("condition") not in ("sleeping", "paralyzed")
                         and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14), None)
@@ -6824,7 +6848,9 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             elif st.get("held"):
                 w["stop"] = st.get("held_why") or "you are attacked"
             elif foe:
-                w["stop"] = f"a hostile {foe} is near"
+                w["stop"] = f"a hostile {foe}"
+            elif hurt:
+                w["stop"] = hurt
             elif (q.get("hp") or 0) < hp - 1:
                 w["stop"] = "you were hurt"
             elif time.time() > _end:
