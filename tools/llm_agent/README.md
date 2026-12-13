@@ -279,6 +279,11 @@ are turned, an open window or map is put away first, and it walks up to the
 thing it opens, unlocks, searches, reads or uses. Run `driver.py` without
 `--no-guards` to get the guards back.
 
+`--no-guards` also turns off the driver's **advice** (`--advice on` brings it
+back on its own): no warnings, tips or "try something else" in the state. The
+agent reads the state of the game, its own memory, what its actions did, and
+any hint an operator types.
+
 ---
 
 ## Shutting down

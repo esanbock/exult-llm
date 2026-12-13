@@ -761,6 +761,17 @@ def set_prompt_section(name: str, text: "str | None") -> None:
     _prompt_sections_cache["mtime"] = _FORCE_RELOAD
 
 
+# Whether the driver may add advice of its own (warnings, tips, "try X instead")
+# to what the model reads. Off with --no-guards: the model then gets the state of
+# the game, its own memory, and what its actions did - not what to do about it.
+_ADVICE = True
+
+
+def _tip(text: str) -> str:
+    """Advice, as opposed to fact: dropped when advice is off."""
+    return text if _ADVICE else ""
+
+
 def get_effective_system_prompt() -> str:
     """SYSTEM_PROMPT with any live per-section overrides applied, then any
     operator guidance from prompt_extra.txt appended (both live)."""
@@ -768,6 +779,10 @@ def get_effective_system_prompt() -> str:
     #    text (which appears exactly once) with its override. With no overrides
     #    present this is a no-op, so the result is byte-identical to SYSTEM_PROMPT.
     prompt = SYSTEM_PROMPT
+    if not _ADVICE:      # no reminders are sent, so don't promise them
+        prompt = prompt.replace(
+            "important happens (you'll also be reminded\nperiodically).",
+            "important happens.")
     overrides = _load_prompt_sections()
     for name, default_text in _SECTION_DEFAULTS.items():
         override = overrides.get(name)
@@ -950,7 +965,8 @@ def describe_room(state: dict, place: str = "") -> str:
     for o in sorted(corpses, key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))[:2]:
         d = _dir_word(o.get("dx", 0), o.get("dy", 0))
         add_obj(f"{_article(o.get('name','remains')).capitalize()} is to the {d} - "
-                "part of the scene; there is nothing to loot here ('look' to examine).")
+                "part of the scene; there is nothing to loot here"
+                + _tip(" ('look' to examine)") + ".")
 
     containers = [o for o in objs if o.get("container") and not o.get("body") and near(o, 8)]
     for o in sorted(containers, key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))[:2]:
@@ -1182,7 +1198,7 @@ def _ways_out(state: dict, kb) -> str:
         for d in sorted(here["doors"],
                         key=lambda d: abs(d[0] - px) + abs(d[1] - py))[:3]:
             dx, dy = d[0] - px, d[1] - py
-            st = next((("closed - 'open' it first" if s.get("closed") else "open")
+            st = next((("closed" + _tip(" - 'open' it first") if s.get("closed") else "open")
                        for s in seen_doors
                        if abs(s.get("dx", 99) - dx) <= 1 and abs(s.get("dy", 99) - dy) <= 1),
                       "")
@@ -1191,7 +1207,7 @@ def _ways_out(state: dict, kb) -> str:
                          f"{_dir_word(dx, dy)} at ({d[0]},{d[1]})"
                          + (f" [{st}]" if st else ""))
         out.append("You are inside a building. The way out: " + "; ".join(parts)
-                   + ". Walls enclose the rest - goto a tile beyond the door to leave.")
+                   + "." + _tip(" Walls enclose the rest - goto a tile beyond the door to leave."))
 
     rows = (state.get("road_grid") or "").split("\n")
     if rows and rows[0]:
@@ -1206,12 +1222,12 @@ def _ways_out(state: dict, kb) -> str:
                  for x, ch in enumerate(row) if ch == "%"}
         if (0, 0) in swamp:
             out.append("You are STANDING IN A SWAMP: it poisons anyone wading "
-                       "through without swamp boots - get out of it.")
+                       "through without swamp boots" + _tip(" - get out of it") + ".")
         elif len(swamp) >= 6:
             _sw = min(swamp, key=lambda t: max(abs(t[0]), abs(t[1])))
             out.append(f"SWAMP lies {max(abs(_sw[0]), abs(_sw[1]))} tiles to the "
                        f"{_dir_word(*_sw)} (poisonous to wade through without "
-                       "swamp boots - go around it).")
+                       "swamp boots" + _tip(" - go around it") + ").")
         reach = _reachable_offsets(state)
         if reach is not None:
             road &= reach          # the street you can actually walk to
@@ -1247,10 +1263,10 @@ def _ways_out(state: dict, kb) -> str:
                                f"{_dir_word(*start)} at ({px + start[0]},{py + start[1]})."
                                + tail)
                 if len(out) and "street" in out[-1]:
-                    out[-1] += " Streets link the town's buildings - follow them to get around."
+                    out[-1] += _tip(" Streets link the town's buildings - follow them to get around.")
                 elif len(out) and " road" in out[-1]:
-                    out[-1] += (" Roads run from town to town - follow one rather "
-                                "than cutting across country.")
+                    out[-1] += _tip(" Roads run from town to town - follow one rather "
+                                    "than cutting across country.")
     return " ".join(out)
 
 
@@ -1322,7 +1338,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "carrying": p.get("carrying") or [],
             **({"stats": dict(p["stats"], note=(
                 "training_points are what a trainer spends (with his fee) to raise "
-                "a skill: none left means training would be wasted gold"))}
+                "a skill" + _tip(": none left means training would be wasted gold")))}
                if p.get("stats") else {}),
         },
         "time_of_day": state.get("time_of_day"),
@@ -1395,7 +1411,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             (m.get("name") or "?")
             + f" (hp {m.get('hp')}/{m.get('max_hp')}"
             + (", POISONED" if m.get("poisoned") else "")
-            + (", HUNGRY - feed them: 'use' a food item with \"on\": their name"
+            + ((f", food {m.get('food')}" if isinstance(m.get("food"), int)
+                and not _ADVICE else ""))
+            + (", HUNGRY" + _tip(" - feed them: 'use' a food item with \"on\": their name")
                if isinstance(m.get("food"), int) and m.get("food") <= 9 else "")
             + (", asleep" if m.get("asleep") else "")
             + (", DEAD" if m.get("dead") else "")
@@ -1419,7 +1437,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
              # openable/lootable. The prompt tells the model to only open/loot
              # things tagged lootable.
              **({"lootable": True} if (o.get("body") or o.get("container")) else {}),
-             **({"lootable": False, "note": "scenery - nothing to loot; 'look' to examine"}
+             **({"lootable": False, "note": "scenery - nothing to loot" + _tip("; 'look' to examine")}
                 if o.get("corpse") else {}),
              **({"body": True} if o.get("body") else {}),
              **({"searchable_container": True} if o.get("container") else {}),
@@ -1445,15 +1463,15 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
     if abs(_tz) >= _STOREY:
         view["player"]["elevation"] = _tz
         view["player"]["level"] = (
-            f"up high (elevation {_tz}); to come down, goto a ground tile or "
-            "known place"
+            f"up high (elevation {_tz})"
+            + _tip("; to come down, goto a ground tile or known place")
             if _tz >= _STOREY else
-            f"underground (elevation {_tz}); go up to reach the surface")
+            f"underground (elevation {_tz})" + _tip("; go up to reach the surface"))
 
     # Advisory: how many recent turns pursued the SAME goal. Surfacing this lets
     # the model NOTICE a cycle and change tack on its own (no steering).
     _streak = state.get("same_goal_streak")
-    if _streak and _streak >= 3:
+    if _ADVICE and _streak and _streak >= 3:
         view["same_goal_streak"] = _streak
         # ESCALATING FRUSTRATION (first-person, unmissable) - a human player who
         # repeats the same thing with no result gets frustrated and CHANGES what
@@ -1496,12 +1514,13 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "direction you have not been (blank areas on the map).")
     if state.get("last_move_failed"):
         view["MOVE_FAILED"] = (
-            "Your LAST move did NOT change your position - it was BLOCKED (a wall, "
+            "Your LAST move did NOT change your position."
+            + _tip(" It was BLOCKED (a wall, "
             "water, a barrier, or stairs from the wrong side). Do not just repeat "
             "the same move. Try a DIFFERENT direction, go around, or pick another "
-            "route/target.")
+            "route/target."))
     _tsp = state.get("turns_since_progress") or 0
-    if _tsp >= 15:
+    if _ADVICE and _tsp >= 15:
         view["NO_PROGRESS_WARNING"] = (
             f"You have made NO real progress (no quest resolved, no new person "
             f"met) for {_tsp} turns. Whatever you are doing is NOT working. STOP "
@@ -1514,21 +1533,21 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "actually received it) - if so, that goal is still OPEN; go finish it "
             "for real. Also re-read your NPC notes: the person who blocks you "
             "usually TOLD you exactly what you still need and WHO gives it.")
-    if state.get("stuck_in_place"):
+    if _ADVICE and state.get("stuck_in_place"):
         view["STUCK_WARNING"] = (
             "You have NOT MOVED for ~10 turns - you are re-trying variations of "
             "the same thing in one spot. This is a dead end. Do something "
             "DIFFERENT now: walk AWAY to a new area (goto a distant known place "
             "or explore), or talk to a NEW person. Whatever you keep trying here "
             "is NOT working - abandon it.")
-    if (p.get("tz", 0) or 0) >= _STOREY:   # tz 1-4 is straw, a step, a rug
+    if _ADVICE and (p.get("tz", 0) or 0) >= _STOREY:   # tz 1-4 is straw, a step, a rug
         view["ELEVATION_NOTE"] = (
             f"You are UP on an elevated surface (a wall walkway / upper floor, "
             f"elevation {p.get('tz')}). Most people and items are at GROUND level "
             "and are NOT reachable from up here. If you're looking for someone, "
             "come back DOWN (walk back to the stairs/ramp and descend) unless you "
             "specifically need something up here.")
-    elif (p.get("tz", 0) or 0) <= -1:
+    elif _ADVICE and (p.get("tz", 0) or 0) <= -1:
         view["ELEVATION_NOTE"] = (
             f"You are UNDERGROUND (elevation {p.get('tz')}, in a cave/cellar/"
             "dungeon). To return to the surface, find stairs/a ladder and go UP.")
@@ -1537,7 +1556,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
     # flag the contradiction so it rewrites its summary and stops "finding stairs
     # down". (It authored a true fact earlier and never updated it once it came
     # down - a false belief that keeps it hunting a non-existent descent.)
-    if kb is not None and (p.get("tz", 0) or 0) == 0:
+    if _ADVICE and kb is not None and (p.get("tz", 0) or 0) == 0:
         _sl = (kb.episodic_summary or "").lower()
         if any(w in _sl for w in ("on the wall", "on fortress wall", "on the fortress wall",
                                   "on fortress roof", "on the roof", "fortress roof",
@@ -1582,7 +1601,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             view["story_so_far"] = kb.episodic_summary
             _pst = getattr(kb, "plot_summary_turn", None)
             _age = (kb.turn_counter - _pst) if isinstance(_pst, int) else None
-            if _age is None or _age >= 25:
+            if _ADVICE and (_age is None or _age >= 25):
                 view["story_so_far_is_old"] = (
                     ("You wrote story_so_far " + (f"{_age} turns ago" if _age is not None
                                                  else "in an earlier session"))
@@ -1592,13 +1611,15 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                     "out of date, send a corrected \"plot_summary\".")
         # People/places NPCs told you to go to that you haven't yet.
         _leads = kb.open_leads(5)
-        if _leads:
+        if _leads and _ADVICE:
             view["leads_to_follow"] = _leads
         # Operator/viewer HINTS, but AGE-BOUNDED so chat guidance scrolls out
         # with the turn-memory window instead of accumulating forever. Anything
         # important enough to keep became a QUEST (persists in the quest log).
         _hint_age = state.get("_turn_window_override") or 300
         rh = kb.recent_hints_within(_hint_age, kb.turn_counter, limit=5)
+        if not _ADVICE:     # the driver's own "where you left off" is not a hint
+            rh = [h for h in rh if not str(h).startswith("RESUMING - ")]
         if rh:
             view["operator_hints"] = rh
         # Notable things seen / overheard, deduped (persistent observation mem).
@@ -1627,7 +1648,9 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # stops returning to the same looted body/container/bag.
         se = kb.searched_empty_view(10)
         if se:
-            view["already_searched_empty_DO_NOT_RETURN"] = se
+            view["already_searched_empty_DO_NOT_RETURN" if _ADVICE
+                 else "already_searched_empty"] = se
+        if se and _ADVICE:
             view["already_searched_note"] = (
                 f"You have already opened {len(se)} spot(s) and found them EMPTY "
                 "(listed above). Searching or gotoing them again wastes turns - the "
@@ -1706,11 +1729,11 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                 nav = {
                     "you_are_at": [_pp_nav.get("tx", 0), _pp_nav.get("ty", 0)],
                     "known_places_nearest_first": _nav,
-                    "how_to_use": ("goto any place BY NAME (e.g. {\"type\":\"goto\","
+                    **({} if not _ADVICE else {"how_to_use": ("goto any place BY NAME (e.g. {\"type\":\"goto\","
                                    "\"name\":\"stables\"}) - it pathfinds there. "
                                    "A building is reached on the GROUND, not by "
                                    "climbing stairs. Use the 'map' tool only for a "
-                                   "visual overview of explored vs unexplored areas."),
+                                   "visual overview of explored vs unexplored areas.")}),
                 }
                 # Also "at" a known place when what you can see and walk to
                 # says you're in it (e.g. inside the stables, 9 tiles from the
@@ -1723,7 +1746,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                             and ((_seen_in and n["name"].lower() in _seen_in)
                                  or n["name"].lower() in _inside)]
                 if _at_now:
-                    nav["you_are_ALREADY_AT"] = _at_now
+                    nav["you_are_ALREADY_AT" if _ADVICE else "you_are_in_or_at"] = _at_now
+                if _at_now and _ADVICE:
                     nav["arrival_directive"] = (
                         f"You are ALREADY standing at: {', '.join(_at_now)}. Do "
                         f"NOT 'goto' {'/'.join(_at_now)} again - you are here. "
@@ -1746,7 +1770,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # Arriving somewhere with people and houses you have not looked at is
         # an event a player notices ("a village!"); the agent's road-following
         # walked it straight through Paws. Say so, generically.
-        if kb is not None and not in_convo:
+        if _ADVICE and kb is not None and not in_convo:
             _animals = ("fox", "cow", "sheep", "snake", "fish", "dog", "cat", "horse",
                         "chicken", "bird", "rat", "deer", "rabbit", "bee", "insect",
                         "gull", "parrot", "wolf", "bear", "spider", "slime", "bat")
@@ -1768,7 +1792,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                     "around and talk to people before travelling on.")
         _foes = [n for n in state.get("nearby") or []
                  if n.get("hostile") and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14]
-        if _foes and not in_convo:
+        if _ADVICE and _foes and not in_convo:
             _fn = sorted({f.get("name") or "creature" for f in _foes})
             view["DANGER"] = (
                 "HOSTILE nearby: " + ", ".join(_fn) + ". It will attack you (some "
@@ -1777,14 +1801,14 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                 "just carry on with what you were doing."
                 + ("" if state.get("in_combat") else " You are not in combat mode."))
         _conds = (state.get("player") or {}).get("conditions") or []
-        if "poisoned" in _conds:
+        if _ADVICE and "poisoned" in _conds:
             view["POISON_WARNING"] = (
                 "You are POISONED (you glow green): you keep losing health until "
                 "it is cured or wears off. A healer cures poison; so do some "
                 "potions and spells. Do not stay in whatever poisoned you.")
         try:
             _fd = (state.get("player") or {}).get("food")
-            if isinstance(_fd, int) and _fd <= 10:
+            if _ADVICE and isinstance(_fd, int) and _fd <= 10:
                 _sev = "CRITICALLY LOW - you will START STARVING soon" if _fd <= 4 \
                        else "getting LOW"
                 view["HUNGER_WARNING"] = (
@@ -1810,7 +1834,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             _talked = _sc.get("talked to people", 0)
             _opened = _sc.get("containers/bodies opened", 0)
             _took = _sc.get("items picked up / taken", 0)
-            if _talked >= 8 and (_opened + _took) == 0:
+            if _ADVICE and _talked >= 8 and (_opened + _took) == 0:
                 view["INVESTIGATE_NOW"] = (
                     f"You have TALKED {_talked} times but OPENED 0 containers/"
                     "bodies and TAKEN 0 items. Talking alone will NOT solve this "
@@ -1848,9 +1872,10 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                     _is_asked = str(_a).strip().lower() in _asked
                     if not _is_asked:
                         _open_left += 1
-                    _tagged.append(f"{_i}: {_a}" + ("  [asked - branch explored]" if _is_asked else ""))
+                    _tagged.append(f"{_i}: {_a}" + ((_tip("  [asked - branch explored]") or "  [asked]") if _is_asked else ""))
                 view["conversation_options"] = _tagged
-                view["CONVERSATION_TIP"] = (
+                if _ADVICE:
+                  view["CONVERSATION_TIP"] = (
                     "Pick an OPEN option (not marked [asked]). Options marked "
                     "[asked] are branches you already fully explored - do NOT "
                     "re-pick them unless you think a quest you advanced unlocked "
@@ -2187,7 +2212,7 @@ def _examine_view(state: dict, name: str, exult=None) -> dict:
         what = "a container you can open"
     elif any(w in t["name"].lower() for w in ("portcullis", "gateway")) or (
             "gate" in t["name"].lower() and "fence" not in t["name"].lower()):
-        what = ("a gate. If you can't walk through it, it's closed - walking at "
+        what = "a gate" + _tip(". If you can't walk through it, it's closed - walking at "
                 "it or 'use' won't open it. Gates are opened by whoever controls "
                 "them: a guard, or a lever/winch nearby. Look for one, or find "
                 "out what they need from you.")
@@ -2210,9 +2235,9 @@ def _examine_view(state: dict, name: str, exult=None) -> dict:
             # Shop signs are pictures (a horse over the stables door): there
             # is nothing to read, and the model kept walking back to try.
             what = ("a sign with no writing on it (just a picture - it shows what the "
-                    "building is: use screenshot to see it)")
+                    "building is" + _tip(": use screenshot to see it") + ")")
         elif not it_says:
-            what += (f" - use read {{\"name\":\"{t['name']}\"}} to see what it says"
+            what += _tip(f" - use read {{\"name\":\"{t['name']}\"}} to see what it says"
                      + ("" if d <= 4 else " (get within 4 tiles first)"))
     else:
         what = "an object; it has nothing inside to open"
@@ -2388,7 +2413,7 @@ def _explore_target(state: dict, kb, direction: str = "", heading=None):
 def _offer_screenshot(session: dict, args, step: int, why: str) -> None:
     """When the agent looks lost, attach a screenshot to its next turn - it
     almost never asks for one itself (0 in 220 turns). At most every 8 turns."""
-    if not getattr(args, "vision", False) or session is None:
+    if not _ADVICE or not getattr(args, "vision", False) or session is None:
         return
     if step - session.get("auto_shot_step", -99) < 8:
         return
@@ -3355,7 +3380,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             print(f"[{step:03d}] USER HINT: {h}")
         alert_parts = []
         _rn = session.pop("review_nudge", None)
-        if _rn:
+        if _rn and _ADVICE:
             alert_parts.append(_rn)
         if session.get("hint") and session.get("hint_ttl", 0) > 0:
             alert_parts.append("HINT from your operator (follow it): " + session["hint"])
@@ -3368,7 +3393,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # Periodically remind the agent to refresh its running plot summary so
         # 'story_so_far' stays current (it's the always-in-context memory; detail
         # is in recall/quests tools). Every ~15 turns.
-        if step > 0 and step % 15 == 0:
+        if _ADVICE and step > 0 and step % 15 == 0:
             alert_parts.append(
                 "Update your running plot summary now: include a \"plot_summary\" "
                 "field (<=1000 chars) capturing the overall story so far - who/what "
@@ -3379,7 +3404,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # a body/search as a goal but we've already searched bodies empty, flag
         # it so the LLM rewrites its OWN narrative (we never edit its prose).
         _summ_low = (kb.episodic_summary or "").lower()
-        if (kb.searched_empty and "body" in _summ_low
+        if (_ADVICE and kb.searched_empty and "body" in _summ_low
                 and ("search" in _summ_low or "unsearched" in _summ_low
                      or "evidence" in _summ_low)):
             alert_parts.append(
@@ -3536,7 +3561,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                          and (max(t[1] for t in session["wedge_recent"])
                               - min(t[1] for t in session["wedge_recent"])) <= 6))
         _stalled = state["turns_since_progress"] >= 40
-        if ((_stalled or _confined)
+        if (_ADVICE and (_stalled or _confined)
                 and step - session.get("last_deprio_turn", -999) >= 25):
             session["last_deprio_turn"] = step
             _recent_goal = " ".join((session.get("reason_hist") or [])[-3:])
@@ -3716,11 +3741,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 if _ex.get("found"):
                     _hand_examine(session, kb, _ex, step)
                 session["last_bump"] = (
-                    f"You are ALREADY at {_tgt} - goto does nothing here. "
+                    f"You are {_tip('ALREADY ') or 'already '}at {_tgt} - goto did nothing. "
                     + ("A close look at it is under \"examined\". "
                        if _ex.get("found") else "")
-                    + "Act on what is here (take/open/talk/read), or goto a "
-                    "DIFFERENT place.")
+                    + _tip("Act on what is here (take/open/talk/read), or goto a "
+                           "DIFFERENT place."))
                 _looked = session.get("looked_at_target")
                 if _ng:
                     # Say so (above), but don't swap in a look. A name that only
@@ -4108,7 +4133,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         session["last_bump"] = (session.get("last_bump") or "") + (
                             f" The road turned away from {_dir}: you have come "
                             f"{int(_lat)} tiles sideways and only {int(max(_fwd, 0))} "
-                            f"{_dir}. Pick the way on from here.")
+                            f"{_dir}." + _tip(" Pick the way on from here."))
                         break
                 _n2 = _explore_target(_st2, kb, _dir, heading=_hd)
                 if not _n2 or not _st2.get("_explore_road"):
@@ -4119,7 +4144,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             reason = f"{reason} [explore {_dir} -> followed the road]"
             session["last_bump"] = (session.get("last_bump") or "") + (
                 f" You followed the road {_dir} and stopped here"
-                " - look at what is around you now.")
+                + (_tip(" - look at what is around you now") + "."))
         elif _t:
             action = {"type": "goto", "tx": _t[0], "ty": _t[1]}
             reason = (f"{reason} [explore{' ' + _dir if _dir else ''} -> "
@@ -4128,8 +4153,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             action = {"type": "wait", "_counted": True}
             session["last_bump"] = (
                 "explore: everywhere within reach" + (f" to the {_dir}" if _dir else "")
-                + " is already explored. Try another direction, or ask someone "
-                "where the place is.")
+                + " is already explored."
+                + _tip(" Try another direction, or ask someone where the place is."))
         kb.record_tool("explore", bool(_t))
         print(f"[{step:03d}] explore {_dir or 'any'} -> {_t}")
         _orig_action = dict(action)    # the model's own choice: keep it
@@ -4140,8 +4165,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["want_screenshot"] = True    # taken right before next call
             reason = "(took a screenshot - it's attached to my next turn)"
         else:
-            session["last_bump"] = ("screenshot: this model can't see images. "
-                                    "Use look, examine or local_map instead.")
+            session["last_bump"] = ("screenshot: this model can't see images."
+                                    + _tip(" Use look, examine or local_map instead."))
             reason = "(screenshot unavailable - model can't see images)"
         kb.record_action("looked at the screen")
         kb.record_tool("screenshot", bool(getattr(args, "vision", False)))
@@ -4165,7 +4190,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _ppos = kb.place_pos(who) if who else None
         if _ppos and _ppos[0] is not None:
             rec = {"place": who, "known": True, "tx": _ppos[0], "ty": _ppos[1],
-                   "hint": f"goto {who} (or {{tx:{_ppos[0]},ty:{_ppos[1]}}}) to travel there"}
+                   **({"hint": f"goto {who} (or {{tx:{_ppos[0]},ty:{_ppos[1]}}}) to travel there"}
+                      if _ADVICE else {})}
         else:
             rec = kb.recall_npc(who) if who else {"known": False, "name": who}
             # If it's not a known person, try the shared topic KB (e.g. "Fellowship").
@@ -4182,11 +4208,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _prev = session.setdefault("recall_seen", {})
         if who and _prev.get(who.lower()) == _sig:
             session["last_bump"] = (
-                f"You already recalled '{who}' and nothing has changed - your "
-                "notes can't tell you more. Find out by DOING something: talk to "
+                f"You already recalled '{who}' and nothing has changed since."
+                + _tip(" Your notes can't tell you more. Find out by DOING something: talk to "
                 "people you haven't met (or ask those you have about the "
                 "murder and the people involved), or explore buildings where "
-                "they might live or work.")
+                "they might live or work."))
         _prev[who.lower()] = _sig
         kb.record_action(f"recalled {who}")
         if window.available:
@@ -4997,10 +5023,10 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _bx = _here[0] + 2 * _d.get("dx", 0)
                 _by = _here[1] + 2 * _d.get("dy", 0)
                 session["last_bump"] = (
-                    "The door is already open - standing here re-opening it does "
-                    f"nothing. To ENTER, 'goto' a tile on the far SIDE of the door "
+                    "The door was already open: 'open' did nothing."
+                    + _tip(f" To ENTER, 'goto' a tile on the far SIDE of the door "
                     f"(e.g. goto ({_bx},{_by})); goto walks you through an open or "
-                    "closed door. Don't repeat 'open'.")
+                    "closed door. Don't repeat 'open'."))
                 print(f"[{step:03d}] open-info: door already open; suggested goto through")
 
     # --- Wall-aware move guard: never walk into a '#'. ------------------
@@ -5299,7 +5325,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         or "chest" in (o.get("name") or "").lower()
                         or "barrel" in (o.get("name") or "").lower())
                     and abs(o.get("dx", 9)) <= 1 and abs(o.get("dy", 9)) <= 1]
-            if _adj:
+            if _adj and _ADVICE:
                 _nm = _adj[0].get("name", "it")
                 session["last_bump"] = (
                     f"You are standing next to the {_nm}. Arriving there is NOT "
@@ -5343,7 +5369,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # oscillation). The agent now handles elevation itself via move/goto/descend
     # tools. We only leave a gentle FYI if it tries to "descend" while already at
     # ground (a no-op it should stop trying) - but we do NOT force any action.
-    if _at_ground and _wants_descend:
+    if _ADVICE and _at_ground and _wants_descend:
         session["last_bump"] = (
             "FYI: you are already at GROUND level (elevation 0) - there is no "
             "lower level to descend to here. If you want to go UP, step onto the "
@@ -5368,7 +5394,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             and abs((state.get("player") or {}).get("tx", 0) + o.get("dx", 0) - _tgt[0])
                 + abs((state.get("player") or {}).get("ty", 0) + o.get("dy", 0) - _tgt[1]) <= 2
             for o in (state.get("objects") or []))
-        if _to_empty and not _worth:
+        if _ADVICE and _to_empty and not _worth:
             n = session.get("empty_magnet", 0) + 1
             session["empty_magnet"] = n
             # INFORM every time: give the agent the fact so it can self-correct.
@@ -5684,7 +5710,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _gh = session.setdefault("goto_hist", [])
         _gh.append(_gt)
         del _gh[:-24]
-        if (len(_gh) >= 20 and (state.get("turns_since_progress") or 0) >= 20
+        if (_ADVICE and len(_gh) >= 20 and (state.get("turns_since_progress") or 0) >= 20
                 and step - session.get("blocked_goal_warned", -99) >= 12):
             _xs = sorted(g[0] for g in _gh)
             _ys = sorted(g[1] for g in _gh)
@@ -5760,7 +5786,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         session["blocked_moves"] = 0
     if session.get("blocked_moves", 0) >= 3:
         session["blocked_moves"] = 0
-        session["last_bump"] = (
+        if _ADVICE:
+          session["last_bump"] = (
             "That route is IMPASSABLE - your last several steps were blocked "
             "(e.g. stairs you cannot climb from this side, or a wall). Stop "
             "trying to go that exact way. Pick a DIFFERENT approach or a "
@@ -5779,9 +5806,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if result.get("ok") is False and _pname:
             fails[_pname] = fails.get(_pname, 0) + 1
             session["last_bump"] = (
-                f"You could not pick up '{action.get('name')}' ({result.get('error','no reason')}). "
-                f"It may be OUT OF REACH (walk adjacent first), OWNED (do not steal), "
-                f"or not takeable. Do NOT keep retrying it - move on or approach it first.")
+                f"You could not pick up '{action.get('name')}' ({result.get('error','no reason')})."
+                + _tip(" It may be OUT OF REACH (walk adjacent first), OWNED (do not steal), "
+                "or not takeable. Do NOT keep retrying it - move on or approach it first."))
         elif result.get("ok") and _pname:
             fails.pop(_pname, None)
     if window.available:
@@ -5805,7 +5832,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     if (isinstance(action, dict) and action.get("type") == "move"
             and isinstance(result, dict) and result.get("blocked")):
         d = action.get("dir", "")
-        session["last_bump"] = f"Your last move {d} was BLOCKED - something (a wall/obstacle) is that way. Try a different direction or use goto to route around it."
+        session["last_bump"] = f"Your last move {d} was BLOCKED - something (a wall/obstacle) is that way." + _tip(" Try a different direction or use goto to route around it.")
         kb.record_action(f"bumped a wall moving {d}")
     elif isinstance(result, dict) and result.get("ok") is False and result.get("error"):
         # Any failed action: show the game's own error next turn. Without this
@@ -5839,15 +5866,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             session["last_bump"] += (
                 f" {action.get('name')} was last seen at ({_lp[0]},{_lp[1]}), "
                 f"{_compass(_lp[0] - _pq.get('tx', 0), _lp[1] - _pq.get('ty', 0))} "
-                "tiles from you - goto them first, then talk.")
+                "tiles from you" + _tip(" - goto them first, then talk") + ".")
         elif (_at == "talk" and "not near enough" in result["error"]
                 and kb.forget_npc_pos(action.get("name", ""))):
             # Their remembered spot is stale; without this the model walked
             # back to the Mayor's old spot 25+ times.
             session["last_bump"] += (
                 f" You no longer know where {action.get('name')} is: their "
-                "old spot is forgotten. Ask someone where they are, or look "
-                "for them at home, at work or at the inn.")
+                "old spot is forgotten." + _tip(" Ask someone where they are, or look "
+                "for them at home, at work or at the inn."))
             print(f"[{step:03d}] forgot stale last-seen spot for {action.get('name')}")
         if (_at == "goto" and "no path" in result["error"]
                 and "[explore" in (reason or "") and action.get("tx") is not None):
@@ -5860,8 +5887,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         _b, (state.get("player") or {}).get("tx", 0),
                         (state.get("player") or {}).get("ty", 0))):
                     _b["explore_failed"] = True
-            session["last_bump"] += (" That unexplored spot can't be reached; "
-                                     "explore again to try somewhere else.")
+            session["last_bump"] += (" That unexplored spot can't be reached."
+                                     + _tip(" Explore again to try somewhere else."))
         if "no path" in result["error"]:
             session["no_path_run"] = session.get("no_path_run", 0) + 1
             if session["no_path_run"] >= 2:
@@ -5875,12 +5902,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             _uc[_nm] = _uc.get(_nm, 0) + 1
             if _uc[_nm] >= 3:
                 _offer_screenshot(session, args, step, f"you can't find '{_nm}'")
-                session["last_bump"] += (
+                session["last_bump"] += _tip(
                     f" This is attempt #{_uc[_nm]} at goto '{_nm}' - it CANNOT "
                     "work until you have actually seen them/it. Stop retrying; "
                     "go look (explore, or walk into buildings you haven't "
                     "entered) or do something else.")
-            session["last_bump"] += (
+            session["last_bump"] += _tip(
                 " If you've only HEARD of the place, use explore (e.g. "
                 "{\"type\":\"explore\",\"dir\":\"w\"}) to search unexplored "
                 "ground for it, or ask someone where it is.")
@@ -5888,11 +5915,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # The model says bye, then tries to "ask" a typed question.
             _who = session.get("current_npc") or "them"
             session["last_bump"] += (
-                ". No conversation is open, so answer/continue do nothing. "
-                "Conversations here are menus - you can't type your own "
+                ". No conversation is open, so answer/continue do nothing."
+                + _tip(" Conversations here are menus - you can't type your own "
                 f"question. To ask {_who} something, talk to them again "
                 f"({{\"type\":\"talk\",\"name\":\"{_who}\"}}) and pick one of "
-                "the topics they offer.")
+                "the topics they offer."))
 
     # Log meaningful actions (not routine moves/waits) to the short action
     # history so the agent can avoid repeating itself. Record the OUTCOME, not
@@ -6021,10 +6048,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         outcome += " (did NOT feed you)"
                         session["last_bump"] = (
                             f"Using the {result.get('object', detail)} did NOT feed "
-                            f"you (food still {_f1}) - it isn't food. Eat real food "
+                            f"you (food still {_f1})."
+                            + _tip(" It isn't food. Eat real food "
                             "from your pack (bread, apple, meat, fish...). If you "
                             "have none, buy some where food is sold (an inn, tavern "
-                            "or market) or find some.")
+                            "or market) or find some."))
                 # Something from the pack that is used up when it works (food,
                 # a potion): if it is still there and nothing else changed,
                 # say so. "use beef" straight after waking did nothing, and
@@ -6045,7 +6073,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                         outcome += " (NOTHING HAPPENED - it is still in your pack)"
                         session["last_bump"] = (
                             f"Using the {_un} did nothing: it is still in your pack "
-                            f"and your food level is unchanged ({_f0}). Try it again.")
+                            f"and your food level is unchanged ({_f0})."
+                            + _tip(" Try it again."))
                 # A lockpick: "used lockpick" said nothing of whether the lock
                 # gave. Three picks broke on one chest, each reported as plain
                 # success. Look at the thing again and say what happened.
@@ -6065,12 +6094,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                                    f"{_still[0].get('name')} is STILL LOCKED")
                         session["last_bump"] = (
                             "The lockpick broke and the lock did not open (picking "
-                            "is chancy, and each failed try costs a pick). "
-                            + ("You have more picks to try again, or" if _left else
-                               "You have no lockpicks left:")
-                            + " look for the key that fits, or leave it.")
+                            "is chancy, and each failed try costs a pick)."
+                            + _tip((" You have more picks to try again, or" if _left else
+                               " You have no lockpicks left:")
+                            + " look for the key that fits, or leave it."))
                     else:
-                        outcome = " -> the lockpick worked: it is UNLOCKED now - 'open' it"
+                        outcome = " -> the lockpick worked: it is UNLOCKED now" + _tip(" - 'open' it")
             else:
                 _e = result.get("error", "") if isinstance(result, dict) else ""
                 outcome = f" -> could not use: {_e}" if _e else " -> could not use"
@@ -6447,9 +6476,9 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
                 f"Your goto to {_what} took you UP (height {_z0} -> {_z1}) onto "
                 "the top of a structure: the ground there is blocked (for "
                 "example a closed gate or portcullis), so this is the nearest "
-                "place to stand. Walking there again won't get you through at "
+                "place to stand." + _tip(" Walking there again won't get you through at "
                 "ground level - something has to open first, or find another "
-                "way.")
+                "way."))
             _offer_screenshot(session, args, step, "you ended up on top of a structure")
         if not _prec and _gname and _d <= 2:
             # Ended beside a visible thing (arrived, or a tile or two short):
@@ -6470,7 +6499,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         elif _still_walking:
             session["last_bump"] = (
                 f"You are still walking toward {_what} ({_d} tiles to go) - it "
-                "is a long way. Repeat the goto to carry on.")
+                "is a long way." + _tip(" Repeat the goto to carry on."))
         elif (_gname and _d <= 6 and any(
                 (n.get("name") or "").lower() == _gname.lower()
                 for n in ((st.get("nearby") or []) if isinstance(st, dict) else []))):
@@ -6478,10 +6507,10 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         elif _d > (_ARRIVAL_RADIUS if _prec else 2):
             session["last_bump"] = (
                 f"Your goto did NOT reach {_what}: you stopped at "
-                f"({p['tx']},{p['ty']}), {_d} tiles from ({_gx},{_gy}). There may "
-                "be no open path to it - e.g. it is inside a closed building or "
+                f"({p['tx']},{p['ty']}), {_d} tiles from ({_gx},{_gy})."
+                + _tip(" There may be no open path to it - e.g. it is inside a closed building or "
                 "behind a wall. Look for a door into that area (local_map can "
-                "help), rather than repeating the same goto.")
+                "help), rather than repeating the same goto."))
 
 
 
@@ -6500,7 +6529,7 @@ def run_loop(args, window: "ThoughtsWindow", ollama, exult_proc=None) -> None:
         # left off (open quests, known places, what it's learned), so it resumes
         # with continuity instead of re-discovering everything. Shown as the
         # first alert; cleared after a few turns.
-        _orient = kb.orientation_summary()
+        _orient = kb.orientation_summary() if _ADVICE else ""
         if _orient:
             session["hint"] = _orient
             session["hint_ttl"] = 3
@@ -6613,6 +6642,9 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=50)
     ap.add_argument("--delay", type=float, default=1.5, help="seconds between turns")
     ap.add_argument("--dry-run", action="store_true", help="skip Ollama; scripted moves")
+    ap.add_argument("--advice", choices=("on", "off"), default=None,
+                    help="let the driver add its own warnings and tips to the state "
+                         "the model reads (default: on, but off with --no-guards)")
     ap.add_argument("--no-guards", action="store_true",
                     help="never replace the model's action. Only steps that carry "
                          "out its own choice remain: names/offsets -> tiles, an "
@@ -6671,6 +6703,9 @@ def main() -> int:
                          "built-in tee) so the turn log is visible LIVE in the "
                          "console AND saved. Robust and headless-friendly.")
     args = ap.parse_args()
+    global _ADVICE
+    _ADVICE = (args.advice or ("off" if args.no_guards else "on")) == "on"
+    print(f"[+] Driver guards {'off' if args.no_guards else 'on'}, advice {'on' if _ADVICE else 'off'}")
 
     # A plain `kill` (SIGTERM) must still run the normal shutdown - the final
     # game + memory save in run_loop's finally. Python's default SIGTERM
