@@ -1868,7 +1868,9 @@ namespace LLM_agent {
 						  || has("switch") || has("altar") || has("shrine")
 						  || has("pitchfork") || has("tongs");
 				// Rank 0 = notable, 1 = normal item, 2 = bulk scenery.
-				int rank = notable ? 0 : (bulk || scenery) ? 2 : 1;
+				// What can be picked up is no scenery, solid or not: a cut
+				// pumpkin was hidden by the hundred growing round it.
+				int rank = notable ? 0 : ((bulk || scenery) && !obj->is_dragable()) ? 2 : 1;
 				items.emplace_back(rank, d, obj);
 			}
 			// Sort by rank first (interesting before scenery), then distance.
@@ -1885,6 +1887,7 @@ namespace LLM_agent {
 			// (e.g. 9x "blood", many "wood roof") into ONE entry with a count
 			// instead of flooding the list and hiding real items.
 			std::map<std::string, int> scenery_seen;
+			std::map<std::string, int> loose_seen;
 			for (auto& [rank, d, obj] : items) {
 				if (count >= 24) {
 					break;
@@ -1895,6 +1898,10 @@ namespace LLM_agent {
 					++n;
 					if (n > 1) {
 						continue;    // already emitted this scenery name once
+					}
+				} else if (rank == 1) {
+					if (++loose_seen[nm] > 6) {
+						continue;    // a whole heap: the nearest will do
 					}
 				}
 				++count;
