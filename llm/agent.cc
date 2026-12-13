@@ -980,8 +980,17 @@ namespace LLM_agent {
 			   << json_int("level", av->get_level()) << ','
 			   << json_int("training_points", av->get_property(Actor::training)) << '}';
 			// Party gold (shape 644). The agent needs to know what it can AFFORD.
-			os << ',' << json_int("gold",
-					av->count_objects(644, c_any_qual, c_any_framenum));
+			// Shops take it from any companion's purse, so count them all:
+			// "gold 0" while Sentri carried 80 kept a starving party hungry.
+			int gold = av->count_objects(644, c_any_qual, c_any_framenum);
+			{
+				Actor*    list[16];
+				const int cnt = gwin->get_party(list, 0);
+				for (int i = 0; i < cnt; i++) {
+					gold += list[i] ? list[i]->count_objects(644, c_any_qual, c_any_framenum) : 0;
+				}
+			}
+			os << ',' << json_int("gold", gold);
 			os << ',' << json_bool("dead", av->is_dead());
 			// What ails the Avatar (the player sees a green glow when
 			// poisoned; the agent saw only its health dropping).

@@ -320,7 +320,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
                                 HUNGRY at food 9 or less, VERY HUNGRY at 4,
                                 STARVING (losing health) at 0.
   player: {tx,ty (your absolute tile on the world map), elevation, hp, max_hp, hp_pct, gold, food}
-                                GOLD: how much money you have.[[tip]] Check it before
+                                GOLD: the whole party's money (shops take it
+                                from any purse).[[tip]] Check it before
                                 agreeing to BUY something - you cannot afford a
                                 price higher than your gold (e.g. a 600-gold ship
                                 if you have 50). Don't commit to purchases you
@@ -3956,6 +3957,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 _bid = re.fullmatch(r"\s*[Bb](\d+)\s*", _gn)
                 _brec = (kb.buildings.get(f"B{_bid.group(1)}") if _bid
                          else (None if _pos else
+                               kb.building_by_sign(_gn) or
                                kb.building_for_person(_gn, state.get("hour"))
                                or kb.building_for_person(_gn)))
                 if _brec:

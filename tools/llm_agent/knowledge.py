@@ -980,6 +980,14 @@ class KnowledgeBase:
             return (d[0], d[1] + 2 * sy) if on_ns and sy else (d[0] + 2 * sx, d[1])
         return (r["x0"] + r["x1"]) // 2, (r["y0"] + r["y1"]) // 2
 
+    def building_by_sign(self, name: str):
+        """The building with this name on its sign: "the Blue Boar"."""
+        def plain(s):
+            return re.sub(r"^the ", "", str(s or "").strip().lower())
+        want = plain(name)
+        return next((r for r in self.buildings.values()
+                     if len(want) > 2 and r.get("sign") and want == plain(r["sign"])), None)
+
     def usual_places(self, name: str) -> list:
         """Buildings someone has been seen in, and at what hours."""
         low, out = (name or "").lower(), []
