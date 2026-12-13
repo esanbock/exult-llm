@@ -840,6 +840,63 @@ namespace LLM_agent {
 		return av->add(item, false, true);
 	}
 
+	std::string lower(std::string s) {
+		std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+		return s;
+	}
+
+	// Something this person wears, wields or carries, bags included. An exact
+	// name wins over a partial one.
+	Game_object* carried_item(Actor* who, const std::string& wanted) {
+		Game_object*                        partial = nullptr;
+		std::vector<Container_game_object*> todo{who};
+		while (!todo.empty()) {
+			Container_game_object* c = todo.back();
+			todo.pop_back();
+			Object_iterator it(c->get_objects());
+			Game_object*    inner;
+			while ((inner = it.get_next()) != nullptr) {
+				const std::string nm = lower(inner->get_name());
+				if (nm == wanted) {
+					return inner;
+				}
+				if (!partial && !nm.empty() && nm.find(wanted) != std::string::npos) {
+					partial = inner;
+				}
+				if (Container_game_object* bag = inner->as_container()) {
+					todo.push_back(bag);
+				}
+			}
+		}
+		return partial;
+	}
+
+	// The companion (not the Avatar) whose name contains this.
+	Actor* companion(Game_window* gwin, const std::string& wanted) {
+		Actor*    list[16];
+		const int cnt = gwin->get_party(list, 0);
+		for (int i = 0; i < cnt; i++) {
+			if (list[i] && lower(person_name(list[i])).find(wanted) != std::string::npos) {
+				return list[i];
+			}
+		}
+		return nullptr;
+	}
+
+	// "you are not carrying a hammer", and who is.
+	std::string not_carrying(Game_window* gwin, const std::string& wanted) {
+		std::string msg = "you are not carrying '" + wanted + "'";
+		Actor*      list[16];
+		const int   cnt = gwin->get_party(list, 0);
+		for (int i = 0; i < cnt; i++) {
+			if (list[i] && carried_item(list[i], wanted)) {
+				msg += " - " + person_name(list[i]) + " has one (add \\\"from\\\":\\\"" + person_name(list[i]) + "\\\")";
+				break;
+			}
+		}
+		return "{\"ok\":false,\"error\":\"" + msg + "\"}";
+	}
+
 	// Close any open container/body windows before walking: Exult blocks
 	// movement while one is up, and goto/move used to report "ok" and do
 	// nothing. A player just closes them and walks on.
@@ -2745,36 +2802,58 @@ namespace LLM_agent {
 			if (!get_string(action_json, "name", want)) {
 				return "{\"ok\":false,\"error\":\"missing name\"}";
 			}
-			std::string wlow = want;
-			std::transform(wlow.begin(), wlow.end(), wlow.begin(), ::tolower);
-			// Search the avatar's own inventory tree (worn + carried + bags).
-			Game_object* found = nullptr;
-			{
-				std::vector<Container_game_object*> stk{av};
-				while (!stk.empty() && !found) {
-					Container_game_object* c = stk.back();
-					stk.pop_back();
-					Object_iterator it(c->get_objects());
-					Game_object* inner;
-					while ((inner = it.get_next()) != nullptr) {
-						std::string l = inner->get_name();
-						std::transform(l.begin(), l.end(), l.begin(), ::tolower);
-						if (!l.empty() && l.find(wlow) != std::string::npos) {
-							found = inner;
-							break;
-						}
-						if (Container_game_object* ic = inner->as_container()) {
-							stk.push_back(ic);
-						}
-					}
+			// Whose: the Avatar's own, or a companion's who stands in reach (a
+			// player can drag things out of a companion's hands too).
+			const std::string wlow = lower(want);
+			Actor*            holder = av;
+			string            from;
+			if (type == "drop" && get_string(action_json, "from", from) && !from.empty()) {
+				holder = companion(gwin, lower(from));
+				if (!holder) {
+					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(from) + "'\"}";
+				}
+				if (!Fast_pathfinder_client::is_grabable(av, holder)) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(holder))
+						   + " is out of reach - stand next to them\"}";
 				}
 			}
+			Game_object* found = carried_item(holder, wlow);
 			if (!found) {
-				return "{\"ok\":false,\"error\":\"you are not carrying '"
-					   + json_escape(want) + "'\"}";
+				if (holder != av) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(holder)) + " is not carrying '"
+						   + json_escape(want) + "'\"}";
+				}
+				return not_carrying(gwin, json_escape(wlow));
+			}
+			// Where: at the feet, or on a tile in reach.
+			Tile_coord spot   = av->get_tile();
+			long       tx     = -1;
+			long       ty     = -1;
+			const bool chosen = type == "drop" && get_int(action_json, "tx", tx) && get_int(action_json, "ty", ty);
+			if (chosen) {
+				const Shape_info& info  = found->get_info();
+				const int         frame = found->get_framenum();
+				const int         xs    = info.get_3d_xtiles(frame);
+				const int         ys    = info.get_3d_ytiles(frame);
+				const int         base  = av->get_lift();
+				bool              fits  = false;
+				bool              reach = false;
+				for (int lift = base; lift <= base + 5 && !(fits && reach); lift++) {
+					int rest = lift;
+					fits     = !Map_chunk::is_blocked(
+                            info.get_3d_height(), lift, static_cast<int>(tx) - xs + 1, static_cast<int>(ty) - ys + 1, xs, ys,
+                            rest, MOVE_WALK, 5);
+					if (fits) {
+						spot  = Tile_coord(static_cast<int>(tx), static_cast<int>(ty), rest);
+						reach = Fast_pathfinder_client::is_grabable(av, spot);
+					}
+				}
+				if (!fits || !reach) {
+					return std::string("{\"ok\":false,\"error\":\"")
+						   + (fits ? "that spot is out of reach - stand closer" : "something is in the way there") + "\"}";
+				}
 			}
 			const std::string nm = found->get_name();
-			const Tile_coord   at = av->get_tile();
 			Game_object_shared keep;
 			found->remove_this(&keep);   // detach (also un-readies if worn)
 			if (type == "unequip") {
@@ -2786,8 +2865,14 @@ namespace LLM_agent {
 			}
 			// drop (or unequip fallback if pack is full): place at feet.
 			found->set_invalid();
-			found->move(at.tx, at.ty, at.tz);
-			return "{\"ok\":true,\"did\":\"drop\",\"item\":\"" + json_escape(nm) + "\"}";
+			found->move(spot.tx, spot.ty, spot.tz);
+			// Some floors watch for a thing being put on them, as they do when a
+			// player drags it there.
+			gwin->get_map()
+					->get_chunk(spot.tx / c_tiles_per_chunk, spot.ty / c_tiles_per_chunk)
+					->activate_eggs(found, spot.tx, spot.ty, spot.tz, spot.tx, spot.ty);
+			return "{\"ok\":true,\"did\":\"drop\",\"item\":\"" + json_escape(nm) + "\"," + json_int("tx", spot.tx) + ','
+				   + json_int("ty", spot.ty) + "}";
 		}
 
 		if (type == "goto") {
@@ -3555,6 +3640,38 @@ namespace LLM_agent {
 				return "{\"ok\":false,\"error\":\"say WHICH item to give: "
 					   "{\\\"item\\\":\\\"<name>\\\",\\\"to\\\":\\\"<npc>\\\"}\"}";
 			}
+			// From a companion's things instead of the Avatar's own.
+			string from;
+			Actor* giver = av;
+			if (get_string(action_json, "from", from) && !from.empty()) {
+				giver = companion(gwin, lower(from));
+				if (!giver) {
+					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(from) + "'\"}";
+				}
+				if (!Fast_pathfinder_client::is_grabable(av, giver)) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(giver))
+						   + " is out of reach - stand next to them\"}";
+				}
+				Game_object* thing = carried_item(giver, ilow);
+				if (!thing) {
+					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(giver)) + " is not carrying '"
+						   + json_escape(ilow) + "'\"}";
+				}
+				Actor* taker = (tlow.empty() || tlow == "me" || tlow == "avatar") ? av : companion(gwin, tlow);
+				if (!taker) {
+					return "{\"ok\":false,\"error\":\"a companion's things can only go to you or another "
+						   "companion - take it yourself first (to: me)\"}";
+				}
+				const std::string  tname = thing->get_name();
+				Game_object_shared keep;
+				thing->remove_this(&keep);
+				if (!put_in_pack(taker, thing)) {
+					giver->add(thing, true);
+					return "{\"ok\":false,\"error\":\"no room for it\"}";
+				}
+				return "{\"ok\":true,\"did\":\"give\"," + json_str("item", tname) + "," + json_str("from", person_name(giver))
+					   + "," + json_str("to", taker == av ? "you" : person_name(taker)) + "}";
+			}
 			// Find the recipient (nearest matching person within reach). Party
 			// members ARE valid targets now - "give bread to Iolo" transfers the
 			// item to a companion (managing party inventory / feeding a hungry
@@ -3613,8 +3730,7 @@ namespace LLM_agent {
 				}
 			}
 			if (!item) {
-				return "{\"ok\":false,\"error\":\"you are not carrying '"
-					   + json_escape(ilow) + "'\"}";
+				return not_carrying(gwin, json_escape(ilow));
 			}
 			const std::string inm = item->get_name();
 			const std::string tnm = person_name(npc);

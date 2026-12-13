@@ -513,6 +513,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             quest) OR a PARTY MEMBER (transfer/feed a companion, e.g. give bread
             to a hungry Iolo). params: {"item":"<item>","to":"<name>"} ("to"
             optional=nearest). Stand next to them. Distinct from "drop".
+            "from":"<companion>" hands over something THEY carry or wield, to
+            you ("to":"me") or to another companion.
   inventory - Report YOUR worn/carried items AND a "party" list of what each
             companion wears, wields and carries (so you can balance food/gear across the party).
             params: none. (Your own worn/carrying is also shown each turn.)
@@ -520,7 +522,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             {tx,ty}) under a {"label"/"name"} so you can "goto"/"recall" it.
   equip   - Wear/wield an item (auto-placed in its slot). params: {"name":"<item>"}.
   unequip - Take a worn item off, back into your pack. params: {"name":"<item>"}.
-  drop    - Drop a carried/worn item at your feet. params: {"name":"<item>"}.
+  drop    - Put a carried/worn item down at your feet, or on a spot in reach.
+            params: {"name":"<item>"}; optional "tx","ty" = the tile to lay it
+            on, "from":"<companion>" = something of theirs.
   look    - Detailed description of your surroundings (people, ground items,
             doors, terrain). params: none.[[tip]] Use on entering a new area.[[/tip]]
   map     - Town-scale overview: your position, explored area (fog-of-war), and
