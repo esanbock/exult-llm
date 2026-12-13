@@ -1102,8 +1102,10 @@ def _recognize_place(objects: list, nearby: list, state: dict = None) -> str:
         return "an ARTIST'S studio"
     if has("bookshelf", "book", "scroll", "desk", "lectern") >= 3:
         return "a LIBRARY / study"
-    if has("bed", "table", "chair", "hearth", "chest", "cupboard", "shelf") >= 2:
-        return "inside a DWELLING (a home/room)"
+    # A table and a chair alone are any inn, shop or council room.
+    if (has("bed", "table", "chair", "hearth", "chest", "cupboard", "shelf") >= 2
+            and has("bed", "hearth", "cupboard")):
+        return "a DWELLING (a home/room)"
     return ""
 
 
@@ -1887,10 +1889,13 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         if in_convo:
             _ans = state.get("answers") or []
             if _ans:
-                # Conversing NPC = nearest non-party person (the one adjacent).
-                _cnpc = None
+                # Who we are talking to; only if unknown, the nearest person (in a
+                # tavern that was somebody else, and nothing showed as asked).
+                _cnpc = state.get("_convo_npc")
+                if _cnpc == "?":
+                    _cnpc = None
                 _best = 1e9
-                for _n in nearby:
+                for _n in (nearby if not _cnpc else []):
                     if _n.get("in_party") or not _n.get("name"):
                         continue
                     _d = abs(_n.get("dx", 0)) + abs(_n.get("dy", 0))
