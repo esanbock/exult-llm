@@ -25,6 +25,9 @@
 #ifdef USE_LLM_AGENT
 
 #include "Astar.h"
+#include "barge.h"
+#include "chunks.h"
+#include "chunkter.h"
 #include "actions.h"
 #include "paths.h"
 #include "agent.h"
@@ -65,6 +68,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <map>
+#include <queue>
 #include <sstream>
 #include <set>
 #include <string>
@@ -995,6 +999,381 @@ namespace LLM_agent {
 	}
 
 	// A companion on screen: a player opens their pack from where he stands.
+	// ------------------------------------------------------------------
+	//  Sailing: the engine steers a ship only in a straight line, until it runs
+	//  into something. A player looks at the coasts and steers round them.
+	// ------------------------------------------------------------------
+	constexpr int sea_cell = 8;                          // Tiles in a cell.
+	constexpr int sea_dim  = c_num_tiles / sea_cell;     // Cells in the world.
+
+	// Is this cell all water? (Looked up once.)
+	bool sea_at(int cx, int cy) {
+		static std::vector<signed char> known(sea_dim * sea_dim, -1);
+		if (cx < 0 || cy < 0 || cx >= sea_dim || cy >= sea_dim) {
+			return false;
+		}
+		signed char& k = known[cy * sea_dim + cx];
+		if (k < 0) {
+			constexpr int per = c_tiles_per_chunk / sea_cell;
+			// Straight from the map: chunks nobody has been near aren't filled in.
+			Game_map*      map = Game_window::get_instance()->get_map();
+			Chunk_terrain* ch  = Game_map::get_terrain(map->get_terrain_num(cx / per, cy / per));
+			k                 = 1;
+			for (int y = 0; y < sea_cell && k; ++y) {
+				for (int x = 0; x < sea_cell && k; ++x) {
+					if (!ch->get_flat((cx % per) * sea_cell + x, (cy % per) * sea_cell + y).get_info().is_water()) {
+						k = 0;
+					}
+				}
+			}
+		}
+		return k != 0;
+	}
+
+	// Room for the whole ship, to turn in too?
+	bool sea_room(int cx, int cy) {
+		for (int y = -1; y <= 1; ++y) {
+			for (int x = -1; x <= 1; ++x) {
+				if (!sea_at(cx + x, cy + y)) {
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	// The way by water from one tile to the water nearest another, as corners to
+	// steer by. 'avoid': cells something was in the way in.
+	std::vector<std::pair<int, int>> sea_route(
+			const Tile_coord& from, const Tile_coord& to, const std::set<std::pair<int, int>>& avoid, int& off) {
+		const int        sx = from.tx / sea_cell;
+		const int        sy = from.ty / sea_cell;
+		const int        gx = to.tx / sea_cell;
+		const int        gy = to.ty / sea_cell;
+		std::vector<int> cost(sea_dim * sea_dim, -1);
+		std::vector<int> prev(sea_dim * sea_dim, -1);
+		const auto       okay = [&](int x, int y) {
+            if (avoid.count({x, y})) {
+                return 0;
+            }
+            if (sea_room(x, y)) {
+                return 1;
+            }
+            // Close quarters: in harbour, where we are and where we go.
+            const int ds = std::max(std::abs(x - sx), std::abs(y - sy));
+            const int dg = std::max(std::abs(x - gx), std::abs(y - gy));
+            return (ds <= 4 || dg <= 4) && sea_at(x, y) ? 5 : 0;
+		};
+		using Node = std::pair<int, int>;    // Cost, cell.
+		std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+		cost[sy * sea_dim + sx] = 0;
+		open.push({0, sy * sea_dim + sx});
+		int  best   = -1;
+		long best_d = -1;
+		while (!open.empty()) {
+			const Node n = open.top();
+			open.pop();
+			if (n.first > cost[n.second]) {
+				continue;
+			}
+			const int  x = n.second % sea_dim;
+			const int  y = n.second / sea_dim;
+			const long d = static_cast<long>(x - gx) * (x - gx) + static_cast<long>(y - gy) * (y - gy);
+			if (best_d < 0 || d < best_d) {
+				best_d = d;
+				best   = n.second;
+				if (d == 0) {
+					break;
+				}
+			}
+			for (int dy = -1; dy <= 1; ++dy) {
+				for (int dx = -1; dx <= 1; ++dx) {
+					const int nx = x + dx;
+					const int ny = y + dy;
+					if ((!dx && !dy) || nx < 0 || ny < 0 || nx >= sea_dim || ny >= sea_dim) {
+						continue;
+					}
+					const int w = okay(nx, ny);
+					if (!w || (dx && dy && (!okay(x, ny) || !okay(nx, y)))) {
+						continue;
+					}
+					const int c = n.first + w * (dx && dy ? 14 : 10);
+					int&      o = cost[ny * sea_dim + nx];
+					if (o < 0 || c < o) {
+						o                         = c;
+						prev[ny * sea_dim + nx] = n.second;
+						open.push({c, ny * sea_dim + nx});
+					}
+				}
+			}
+		}
+		std::vector<int> cells;
+		for (int c = best; c >= 0; c = prev[c]) {
+			cells.push_back(c);
+		}
+		std::reverse(cells.begin(), cells.end());
+		// Straight over open water as far as it goes.
+		const auto clear = [&](int a, int b) {
+			const int x0 = a % sea_dim;
+			const int y0 = a / sea_dim;
+			const int dx = b % sea_dim - x0;
+			const int dy = b / sea_dim - y0;
+			const int n  = 2 * std::max(std::abs(dx), std::abs(dy));
+			for (int i = 1; i <= n; ++i) {
+				const int x = x0 + (2 * dx * i + (dx < 0 ? -n : n)) / (2 * n);
+				const int y = y0 + (2 * dy * i + (dy < 0 ? -n : n)) / (2 * n);
+				if (okay(x, y) != 1) {
+					return false;
+				}
+			}
+			return true;
+		};
+		std::vector<std::pair<int, int>> way;
+		for (size_t i = 0; i + 1 < cells.size();) {
+			size_t j = i + 1;
+			for (size_t k = std::min(cells.size() - 1, i + 60); k > j; --k) {
+				if (clear(cells[i], cells[k])) {
+					j = k;
+					break;
+				}
+			}
+			way.emplace_back(
+					cells[j] % sea_dim * sea_cell + sea_cell / 2, cells[j] / sea_dim * sea_cell + sea_cell / 2);
+			i = j;
+		}
+		const Tile_coord end = way.empty() ? from : Tile_coord(way.back().first, way.back().second, 0);
+		off                  = end.distance_2d(to);
+		return way;
+	}
+
+	// Where to lie alongside to go ashore near a spot: the hull afloat, walkable
+	// ground where the gangplank comes down, and a straight run in along her keel
+	// (she turns the way she moves, and the gangplanks are in her sides).
+	struct Berth {
+		Tile_coord from;      // Start of the run in (the ship's center).
+		Tile_coord at;        // The ship's center, alongside.
+		Tile_coord ashore;    // Dry land there.
+	};
+
+	bool find_berth(Barge_object* ship, const Tile_coord& goal, Berth& best) {
+		constexpr int     R    = 96;
+		constexpr int     dim  = 2 * R + 1;
+		Game_map*         gmap = Game_window::get_instance()->get_map();
+		const TileRect    hull = ship->get_tile_footprint();
+		std::vector<char> afloat(dim * dim, 0);
+		std::vector<char> dry(dim * dim, 0);
+		const int         x0 = goal.tx - R;
+		const int         y0 = goal.ty - R;
+		for (int y = 0; y < dim; ++y) {
+			for (int x = 0; x < dim; ++x) {
+				const int tx = x0 + x;
+				const int ty = y0 + y;
+				if (tx < 0 || ty < 0 || tx >= c_num_tiles || ty >= c_num_tiles) {
+					continue;
+				}
+				const int cx = tx / c_tiles_per_chunk;
+				const int cy = ty / c_tiles_per_chunk;
+				gmap->ensure_chunk_read(cx, cy);
+				const bool water = Game_map::get_terrain(gmap->get_terrain_num(cx, cy))
+										   ->get_flat(tx % c_tiles_per_chunk, ty % c_tiles_per_chunk)
+										   .get_info()
+										   .is_water();
+				int nl         = 0;
+				afloat[y * dim + x] = water
+									  && (hull.has_point(tx, ty)
+										  || !Map_chunk::is_blocked(4, 0, tx, ty, 1, 1, nl, MOVE_SWIM, 0, 0));
+				dry[y * dim + x] = !hull.has_point(tx, ty) && !Map_chunk::is_blocked(3, 1, tx, ty, 1, 1, nl, MOVE_WALK, 1);
+			}
+		}
+		// Sums, to test a whole hull at once.
+		std::vector<int> sum((dim + 1) * (dim + 1), 0);
+		for (int y = 0; y < dim; ++y) {
+			for (int x = 0; x < dim; ++x) {
+				sum[(y + 1) * (dim + 1) + x + 1] = afloat[y * dim + x] + sum[y * (dim + 1) + x + 1]
+												   + sum[(y + 1) * (dim + 1) + x] - sum[y * (dim + 1) + x];
+			}
+		}
+		const auto floats = [&](int cx, int cy, int w, int h) {    // Center, as local tile.
+			const int x = cx + w / 2 - w + 1;
+			const int y = cy + h / 2 - h + 1;
+			if (x < 0 || y < 0 || x + w > dim || y + h > dim) {
+				return false;
+			}
+			const int s = dim + 1;
+			return sum[(y + h) * s + x + w] - sum[y * s + x + w] - sum[(y + h) * s + x] + sum[y * s + x] == w * h;
+		};
+		const auto land = [&](int x, int y) {
+			return x >= 0 && y >= 0 && x < dim && y < dim && dry[y * dim + x];
+		};
+		// The open water we can get to.
+		std::vector<char> reach(sea_dim * sea_dim, 0);
+		{
+			std::vector<int> todo;
+			const int        sx = ship->get_center().tx / sea_cell;
+			const int        sy = ship->get_center().ty / sea_cell;
+			for (int y = -4; y <= 4; ++y) {
+				for (int x = -4; x <= 4; ++x) {
+					if (sea_room(sx + x, sy + y)) {
+						reach[(sy + y) * sea_dim + sx + x] = 1;
+						todo.push_back((sy + y) * sea_dim + sx + x);
+					}
+				}
+			}
+			while (!todo.empty()) {
+				const int c = todo.back();
+				todo.pop_back();
+				static const int d4[4][2] = {
+						{ 1,  0},
+                        {-1,  0},
+                        { 0,  1},
+                        { 0, -1}
+                };
+				for (const auto& d : d4) {
+					const int x = c % sea_dim + d[0];
+					const int y = c / sea_dim + d[1];
+					if (sea_room(x, y) && !reach[y * sea_dim + x]) {
+						reach[y * sea_dim + x] = 1;
+						todo.push_back(y * sea_dim + x);
+					}
+				}
+			}
+		}
+		const int beam   = std::min(ship->get_xtiles(), ship->get_ytiles());
+		const int length = std::max(ship->get_xtiles(), ship->get_ytiles());
+		long      best_d = -1;
+		for (int cy = 0; cy < dim; ++cy) {
+			for (int cx = 0; cx < dim; ++cx) {
+				const long d = static_cast<long>(cx - R) * (cx - R) + static_cast<long>(cy - R) * (cy - R);
+				if (best_d >= 0 && d >= best_d) {
+					continue;
+				}
+				for (int turn = 0; turn < 2; ++turn) {    // 0: north-south, 1: east-west.
+					const int w = turn ? length : beam;
+					const int h = turn ? beam : length;
+					if (!floats(cx, cy, w, h)) {
+						continue;
+					}
+					for (int side = -1; side <= 1; side += 2) {
+						// From the hull's edge outwards.
+						const int edge = side > 0 ? beam / 2 : beam / 2 - beam + 1;
+						bool      ok   = true;
+						for (int out = 3; out <= 7 && ok; ++out) {
+							const int half = out <= 5 ? 3 : 0;
+							for (int k = -half; k <= half && ok; ++k) {
+								const int o = edge + side * out;
+								ok          = turn ? land(cx + k, cy + o) : land(cx + o, cy + k);
+							}
+						}
+						for (int way = -1; way <= 1 && ok; way += 2) {
+							for (int run = 40; run >= 16 && ok; run -= 8) {
+								for (int slant = run / 2; slant >= 0; slant -= run / 4) {
+									const int along = -way * run;
+									const int off   = -side * slant;
+									const int fx    = cx + (turn ? along : off);
+									const int fy    = cy + (turn ? off : along);
+									if (fx + x0 < 0 || fy + y0 < 0 || fx + x0 >= c_num_tiles || fy + y0 >= c_num_tiles
+										|| !reach[(fy + y0) / sea_cell * sea_dim + (fx + x0) / sea_cell]) {
+										continue;
+									}
+									bool clear = true;
+									for (int i = 1; i <= run && clear; ++i) {
+										clear = floats(fx + (cx - fx) * i / run, fy + (cy - fy) * i / run, w, h);
+									}
+									if (!clear) {
+										continue;
+									}
+									best_d      = d;
+									best.from   = Tile_coord(fx + x0, fy + y0, 0);
+									best.at     = Tile_coord(cx + x0, cy + y0, 0);
+									const int o = edge + side * 5;
+									best.ashore = Tile_coord(cx + x0 + (turn ? 0 : o), cy + y0 + (turn ? o : 0), 0);
+									ok          = false;    // Good enough: look for a nearer one.
+									break;
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		return best_d >= 0;
+	}
+
+	// The ship we stand on, under sail or not.
+	Barge_object* ship_aboard(Game_window* gwin) {
+		Actor* const       av = gwin->get_main_actor();
+		const Tile_coord   at = av->get_tile();
+		Game_object_vector found;
+		constexpr int      barge_shape = 961;
+		Game_object::find_nearby(found, at, barge_shape, 32, 0x10);
+		for (Game_object* obj : found) {
+			Barge_object* b = obj ? obj->as_barge() : nullptr;
+			if (b && b->get_tile_footprint().has_world_point(at.tx, at.ty)) {
+				return b;
+			}
+		}
+		return nullptr;
+	}
+
+	// One of her fittings, from anywhere on board: the sails, or the gangplank
+	// on the side where there is something to walk onto.
+	Game_object* ship_part(Game_window* gwin, string want) {
+		Barge_object* ship = ship_aboard(gwin);
+		want.erase(std::remove(want.begin(), want.end(), ' '), want.end());
+		if (!ship || want.empty()) {
+			return nullptr;
+		}
+		const bool     plank = want.find("plank") != string::npos;
+		const TileRect hull  = ship->get_tile_footprint();
+		const bool     ns    = hull.w < hull.h;    // Lying north-south.
+		TileRect       area  = hull;
+		if (plank) {    // It may be down already.
+			area.x -= ns ? 4 : 0;
+			area.w += ns ? 8 : 0;
+			area.y -= ns ? 0 : 4;
+			area.h += ns ? 0 : 8;
+		}
+		const Tile_coord   mid(hull.x + hull.w / 2, hull.y + hull.h / 2, 0);
+		Game_object_vector objs;
+		Game_object::find_nearby(objs, mid, -1, 24, 128);
+		Game_object* best   = nullptr;
+		int          best_s = -1;
+		for (Game_object* obj : objs) {
+			if (!obj || obj->as_actor()) {
+				continue;
+			}
+			string nm = obj->get_name();
+			nm.erase(std::remove(nm.begin(), nm.end(), ' '), nm.end());
+			std::transform(nm.begin(), nm.end(), nm.begin(), ::tolower);
+			const Tile_coord t = obj->get_tile();
+			if (nm.empty() || nm.find(want) == string::npos || !area.has_point(t.tx, t.ty)) {
+				continue;
+			}
+			int score = 0;
+			if (plank) {
+				const int side = (ns ? t.tx - mid.tx : t.ty - mid.ty) < 0 ? -1 : 1;
+				for (int out = 1; out <= 6; ++out) {
+					const int edge = side < 0 ? (ns ? hull.x : hull.y) : (ns ? hull.x + hull.w : hull.y + hull.h) - 1;
+					int       nl   = 0;
+					const int x    = ns ? edge + side * out : t.tx;
+					const int y    = ns ? t.ty : edge + side * out;
+					score += !Map_chunk::is_blocked(3, 1, x, y, 1, 1, nl, MOVE_WALK, 1);
+				}
+			}
+			if (score > best_s) {
+				best_s = score;
+				best   = obj;
+			}
+		}
+		return best;
+	}
+
+	// The ship we are sailing, if any.
+	Barge_object* our_ship(Game_window* gwin) {
+		Barge_object* b = gwin->get_moving_barge();
+		return b && b->contains(gwin->get_main_actor()) ? b : nullptr;
+	}
+
 	const char* attack_mode_name(int mode) {
 		static const char* const names[] = {"nearest", "weakest", "strongest", "berserk", "protect",
 											"defend",  "flank",   "flee",      "random",  "manual"};
@@ -1185,6 +1564,11 @@ namespace LLM_agent {
 
 		os << ',' << json_bool("in_combat", gwin->in_combat());
 		os << ',' << json_bool("moving", gwin->is_moving());
+		if (Barge_object* ship = our_ship(gwin)) {
+			os << ",\"ship\":{" << json_int("tx", ship->get_center().tx) << ',' << json_int("ty", ship->get_center().ty) << ','
+			   << json_int("wide", ship->get_xtiles()) << ',' << json_int("long", ship->get_ytiles()) << ','
+			   << json_bool("moving", ship->is_moving()) << '}';
+		}
 		os << ',' << json_bool("held", g_held) << ',' << json_str("held_why", g_hold_why);
 		os << ',' << json_bool("in_dungeon", gwin->is_in_dungeon() != 0);
 		// Under a roof: the same test Exult uses to hide roofs when you walk
@@ -2220,7 +2604,7 @@ namespace LLM_agent {
 				}
 				const Tile_coord ot = npc->get_tile();
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best = npc;
 				}
@@ -2668,7 +3052,7 @@ namespace LLM_agent {
 					continue;
 				}
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) { best_d = d; best = obj; }
+				if (best_d < 0 || d < best_d) { best_d = d; best = obj; }
 			}
 			if (!best) {
 				return "{\"ok\":false,\"error\":\"no container or body to loot "
@@ -2763,7 +3147,7 @@ namespace LLM_agent {
 				}
 				const Tile_coord ot = obj->get_tile();
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
 				}
@@ -2886,7 +3270,7 @@ namespace LLM_agent {
 				}
 				const Tile_coord ot = obj->get_tile();
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
 				}
@@ -3211,6 +3595,10 @@ namespace LLM_agent {
 			if (!av) {
 				return "{\"ok\":false,\"error\":\"no avatar\"}";
 			}
+			if (our_ship(gwin)) {
+				return "{\"ok\":false,\"error\":\"you are under sail: 'sail' steers the ship; to walk, 'use' the "
+					   "sails to furl them first\"}";
+			}
 			const Tile_coord at = av->get_tile();
 			long wade = 0;
 			get_int(action_json, "wade", wade);
@@ -3248,7 +3636,7 @@ namespace LLM_agent {
 						}
 						const Tile_coord nt = npc->get_tile();
 						const int d = std::abs(nt.tx - at.tx) + std::abs(nt.ty - at.ty);
-						if (d < best_d) {
+						if (best_d < 0 || d < best_d) {
 							best_d = d;
 							dest = nt;
 							have_dest = true;
@@ -3268,7 +3656,7 @@ namespace LLM_agent {
 							}
 							const Tile_coord ot = obj->get_tile();
 							const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-							if (d < best_d) {
+							if (best_d < 0 || d < best_d) {
 								best_d = d;
 								dest = ot;
 								have_dest = true;
@@ -3559,7 +3947,7 @@ namespace LLM_agent {
 					continue;
 				}
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
 				}
@@ -3572,7 +3960,7 @@ namespace LLM_agent {
 					}
 					const Tile_coord ot = obj->get_tile();
 					const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-					if (d < best_d) { best_d = d; best = obj; }
+					if (best_d < 0 || d < best_d) { best_d = d; best = obj; }
 				}
 			}
 			if (!best) {
@@ -3746,6 +4134,65 @@ namespace LLM_agent {
 				   + json_bool("combat_mode_on", joined) + "}";
 		}
 
+		// Steering a ship (carpet, cart): "sea_route" plans, "sail_leg" goes
+		// straight for a spot. The driver's "sail" puts the two together.
+		if (type == "sea_route" || type == "sail_leg" || type == "berth") {
+			Barge_object* ship = our_ship(gwin);
+			long          tx   = -1;
+			long          ty   = -1;
+			if (!ship) {
+				return "{\"ok\":false,\"error\":\"you are not under sail: go aboard a ship that is yours, "
+					   "then 'use' its sails\"}";
+			}
+			if (!get_int(action_json, "tx", tx) || !get_int(action_json, "ty", ty) || tx < 0 || ty < 0
+				|| tx >= c_num_tiles || ty >= c_num_tiles) {
+				return "{\"ok\":false,\"error\":\"say where to: tx, ty\"}";
+			}
+			const Tile_coord at = ship->get_center();
+			if (type == "sail_leg") {
+				// Twice: turning moves the spot she is steered by, so the first
+				// may only turn her and the second sets the true course.
+				for (int i = 0; i < 2; ++i) {
+					const Tile_coord b = ship->get_tile();
+					const Tile_coord c = ship->get_center();
+					ship->travel_to_tile(
+							Tile_coord(static_cast<int>(tx) + b.tx - c.tx, static_cast<int>(ty) + b.ty - c.ty, b.tz), 80);
+				}
+				return "{\"ok\":true,\"did\":\"sail_leg\"}";
+			}
+			if (type == "berth") {
+				Berth b;
+				if (!find_berth(ship, Tile_coord(static_cast<int>(tx), static_cast<int>(ty), 0), b)) {
+					return "{\"ok\":false,\"error\":\"no shore or dock within 96 tiles of there where the ship can "
+						   "lie alongside\"}";
+				}
+				std::ostringstream out;
+				out << "{\"ok\":true,\"did\":\"berth\",\"from\":[" << b.from.tx << ',' << b.from.ty << "],\"at\":["
+					<< b.at.tx << ',' << b.at.ty << "],\"ashore\":[" << b.ashore.tx << ',' << b.ashore.ty << "]}";
+				return out.str();
+			}
+			std::set<std::pair<int, int>> avoid;    // "x,y;x,y": tiles
+			string                        av_txt;
+			get_string(action_json, "avoid", av_txt);
+			std::istringstream in(av_txt);
+			int                x;
+			int                y;
+			char               c;
+			while (in >> x >> c >> y) {
+				avoid.insert({x / sea_cell, y / sea_cell});
+				in >> c;
+			}
+			int                off = 0;
+			const auto         way = sea_route(at, Tile_coord(static_cast<int>(tx), static_cast<int>(ty), 0), avoid, off);
+			std::ostringstream out;
+			out << "{\"ok\":true,\"did\":\"sea_route\"," << json_int("off", off) << ",\"route\":[";
+			for (size_t i = 0; i < way.size(); ++i) {
+				out << (i ? "," : "") << '[' << way[i].first << ',' << way[i].second << ']';
+			}
+			out << "]}";
+			return out.str();
+		}
+
 		if (type == "search_walls") {
 			// What a player does to find a hidden door: click along the walls
 			// close by. Walls are never listed, so nothing is said of them
@@ -3836,7 +4283,7 @@ namespace LLM_agent {
 				get_int(action_json, "ty", want_ty);
 				const int d = std::abs(ot.tx - static_cast<int>(want_tx))
 							  + std::abs(ot.ty - static_cast<int>(want_ty));
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					locked = obj;
 				}
@@ -3914,10 +4361,13 @@ namespace LLM_agent {
 				}
 				const Tile_coord ot = obj->get_tile();
 				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
-				if (d < best_d) {
+				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best = obj;
 				}
+			}
+			if (Game_object* part = ship_part(gwin, wlow)) {
+				best = part;
 			}
 			// If not found in the world (and a name was given), also check the
 			// avatar's OWN inventory - a human double-clicks carried items too
@@ -4770,7 +5220,7 @@ namespace LLM_agent {
 			if (name.empty() && npc->is_in_party()) {
 				d += 5000;
 			}
-			if (d < best_d) {
+			if (best_d < 0 || d < best_d) {
 				best_d = d;
 				best   = npc;
 			}

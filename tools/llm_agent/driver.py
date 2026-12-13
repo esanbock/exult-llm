@@ -441,6 +441,12 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             so repeating goto to a far target makes steady progress; you do NOT
             need a clear line. A place too far to walk to in one go is reached
             along ways you have walked before, if they lead there.
+  sail    - Steer the ship you are on to a spot, round the coasts and rocks, or to
+            the water nearest it: {"tx":N,"ty":N}. Add "land":true to lie
+            alongside the shore or dock nearest the spot, ready to go ashore.
+            To set sail: go aboard up the gangplank, then "use" the "sails" - the
+            ship must be yours (a deed). "use" the sails again to furl them, then
+            the gang plank on the land side to go ashore.
   stop    - Stop walking. params: none.
   talk    - START a conversation with a nearby NPC. params: {"name":"<NPC>"}.
             The only way to begin dialog. Prefer to be CLOSE first. NPC must be
@@ -1565,6 +1571,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # a companion's a word in the party list, and both were overlooked.
         "hungry": _who_is_hungry(state),
         "standing_by": state.get("standing_by") or None,
+        "under_sail": (f"your ship is at ({state['ship']['tx']},{state['ship']['ty']}); "
+                       '"sail" steers it' if state.get("ship") else None),
         "wounded": _who_is_wounded(state),
         "poisoned": _who_is_poisoned(state),
         "enemies": state.get("enemies") or None,
@@ -6020,6 +6028,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                             for c in ((state.get("player") or {}).get("carrying") or [])).lower()
         if (isinstance(action, dict) and action.get("name")
                 and not state.get("conversation_in_progress")
+                and not state.get("ship")       # seated aboard: all in reach
                 and (action.get("type") in ("open", "unlock", "search", "read")
                      # "use bed" from 5 tiles away "worked" and did nothing:
                      # a thing in the world (not in your pack) is used from
@@ -6072,7 +6081,10 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _gc = _guard_category(reason)
         if _gc:
             kb.record_guard(_gc)
-        result = exult.act(action)
+        if isinstance(action, dict) and action.get("type") == "sail":
+            result = _sail(exult, action, state, session, step, window)
+        else:
+            result = exult.act(action)
     if isinstance(action, dict) and action.get("type") == "goto":
         session["wade"] = action.get("wade") or 0
     # A walk INTO a building that found no path (its door isn't known and
@@ -6850,6 +6862,123 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
 _FOOD_WORDS = ("beef", "mutton", "ham", "bread", "apple", "cheese", "fish", "meat",
                "sausage", "egg", "cake", "grapes", "carrot", "fruit", "potion", "pumpkin",
                "ribs", "chicken", "flounder", "trout", "jerky", "roll", "pastry")
+
+
+def _sail(exult, action: dict, state: dict, session: dict, step: int, window=None) -> dict:
+    """Steer the ship we are on to the water nearest a place: plan round the
+    coasts, go leg by leg, plan anew when something is in the way. Stops for what
+    would stop a player."""
+    st = exult.observe()
+    ship = st.get("ship")
+    if not ship:
+        return {"ok": False, "error": "you are not under sail: go aboard a ship that is "
+                                      "yours, then 'use' its sails"}
+    try:
+        goal = (int(action["tx"]), int(action["ty"]))
+    except (KeyError, TypeError, ValueError):
+        return {"ok": False, "error": "say where to sail: \"tx\" and \"ty\""}
+
+    def far(a, b):
+        return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+    at = start = (ship["tx"], ship["ty"])
+    berth, asked = None, goal
+    if action.get("land"):
+        berth = exult.act({"type": "berth", "tx": goal[0], "ty": goal[1]})
+        if not berth.get("ok"):
+            return berth
+        print(f"[{step:03d}] berth near {goal}: {berth}")
+        goal = tuple(berth["from"])
+        if far(at, berth["at"]) <= 3:
+            return {"ok": False, "error": "you lie alongside already: 'use' the gangplank and go "
+                                          f"ashore at ({berth['ashore'][0]},{berth['ashore'][1]})"}
+    before = _trouble(state)
+    known = {n.get("id") for n in state.get("nearby") or [] if n.get("hostile")}
+    avoid, stop, off = [], "", None
+    end = time.time() + 420
+    while not stop:
+        r = exult.act({"type": "sea_route", "tx": goal[0], "ty": goal[1],
+                       "avoid": ";".join(f"{x},{y}" for x, y in avoid)})
+        way = r.get("route") or [] if isinstance(r, dict) else []
+        off = r.get("off") if isinstance(r, dict) else None
+        if isinstance(r, dict) and not r.get("ok"):
+            return r
+        if not way:
+            print(f"[{step:03d}] no sea route: {r}")
+            break
+        print(f"[{step:03d}] sailing to {goal}: {len(way)} legs, ends {off} tiles off")
+        blocked = False
+        for pt in way:
+            exult.act({"type": "sail_leg", "tx": pt[0], "ty": pt[1]})
+            while True:
+                time.sleep(0.2)
+                st = exult.observe()
+                ship = st.get("ship") or {}
+                at = (ship.get("tx", at[0]), ship.get("ty", at[1]))
+                bad = next((t for k, t in _trouble(st).items() if k not in before), None)
+                foe = next((str(n.get("name")) + " is "
+                            + (f"attacking {n['attacking']}" if n.get("attacking") else "near")
+                            for n in st.get("nearby") or []
+                            if n.get("hostile") and n.get("id") not in known
+                            and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14), None)
+                stop = ("you are no longer under sail" if not ship
+                        else "someone spoke to you" if st.get("conversation_in_progress")
+                        else (st.get("held_why") or "you are attacked") if st.get("held")
+                        else bad or (f"a hostile {foe}" if foe else "")
+                        or ("it is a long way" if time.time() > end else ""))
+                if stop or far(at, pt) <= 6:
+                    break
+                if not ship.get("moving"):
+                    blocked = True
+                    break
+            if stop or blocked:
+                break
+        if stop or not blocked:
+            break
+        # Something the sea chart doesn't show: a rock, a jetty, another ship.
+        d = max(1, far(at, pt))
+        for n in (12, 18):
+            avoid.append((at[0] + (pt[0] - at[0]) * min(n, d) // d,
+                          at[1] + (pt[1] - at[1]) * min(n, d) // d))
+        if len(avoid) > 24:
+            stop = "there is always something in the way"
+    if stop:
+        exult.act({"type": "stop"})
+    else:                       # let the last leg run out
+        for _ in range(10):
+            time.sleep(0.2)
+            st = exult.observe()
+            if not (st.get("ship") or {}).get("moving"):
+                break
+        if berth and far(at, goal) <= 14:
+            # First right onto the line (a turn may throw her off it), then
+            # straight in along her keel.
+            for spot in (goal, goal, berth["at"]):
+                exult.act({"type": "sail_leg", "tx": spot[0], "ty": spot[1]})
+                for _ in range(100):
+                    time.sleep(0.2)
+                    ship = exult.observe().get("ship") or {}
+                    if not ship.get("moving"):
+                        break
+                print(f"[{step:03d}] coming in: wanted {tuple(spot)}, at "
+                      f"({ship.get('tx')},{ship.get('ty')})")
+    ship = exult.observe().get("ship") or {}
+    at = (ship.get("tx", at[0]), ship.get("ty", at[1]))
+    if berth and not stop:
+        if far(at, berth["at"]) <= 2:
+            session["last_bump"] = (
+                f"Your ship lies alongside at ({at[0]},{at[1]}). 'use' the sails to furl them, 'use' the "
+                f"gang plank on the land side, then go ashore at ({berth['ashore'][0]},{berth['ashore'][1]}).")
+            return {"ok": True, "did": "sail", "tx": at[0], "ty": at[1]}
+        goal = asked
+        print(f"[{step:03d}] missed the berth: at {at}, wanted {berth}")
+    if at == start and not stop:
+        return {"ok": False, "error": "no way there by water from here" if off is None or off > 30
+                else "the ship is as near as it gets by water already"}
+    session["last_bump"] = (
+        f"You sailed from ({start[0]},{start[1]}) to ({at[0]},{at[1]}), {far(at, goal)} tiles from "
+        f"({goal[0]},{goal[1]})" + (f", and stopped: {stop}." if stop else
+                                    " - as near as the open water goes." if far(at, goal) > 12 else "."))
+    return {"ok": True, "did": "sail", "tx": at[0], "ty": at[1]}
 
 
 def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
