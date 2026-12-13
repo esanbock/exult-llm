@@ -483,7 +483,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   read    - Read a nearby SIGN/readable object OR a book/scroll/document you are
             CARRYING. params: omit=nearest sign, or {"name":"<obj>"} (matches a
             world object or an item in your pack). Returns "text". Use this to
-            read documents/books/letters you looted.
+            read documents/books/letters you looted. Papers INSIDE a desk or
+            chest: give the desk's tx,ty too, and "which":2 for the second one.
   take    - Take an item from a nearby body/container (also grabs a LOOSE nearby
             item if not in a container). params: {"name":"<item>"} or omit=first.
   pickup  - Take a LOOSE nearby item (ground/table/shelf). params:
@@ -553,7 +554,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   dismiss - Close/cancel a menu, sign, or popup. params: none.
   combat  - Toggle auto-fight mode on/off. params: none.
   attack  - Focus-attack a creature: params: {"name":"<creature>"} or omit =
-            nearest HOSTILE.[[tip]] For monsters OUTSIDE town; do NOT attack townsfolk.[[/tip]]
+            nearest HOSTILE. With "name", "tx" and "ty" of a THING (a locked
+            chest, a door) you strike at that until it breaks, if it can.[[tip]] For monsters OUTSIDE town; do NOT attack townsfolk.[[/tip]]
   set_combat_mode - How you fight. params: {"mode":
             "nearest"|"weakest"|"strongest"|"berserk"|"defend"|"flank"|"flee"|
             "protect"|"random"|"manual"} ("flee" to retreat, "defend" when hurt).
@@ -6616,7 +6618,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     session["last_bump"] = _e
         elif atype == "attack":
             outcome = (f" -> attacking {result.get('target', detail)}"
-                       if _ok else " -> no target to attack")
+                       if _ok else f" -> {result.get('error') or 'no target to attack'}"
+                       if isinstance(result, dict) else " -> no target to attack")
         elif atype == "give":
             if _ok:
                 outcome = f" -> gave {result.get('item', '')} to {result.get('to', '')}"
@@ -6674,7 +6677,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 elif isinstance(result, dict) and result.get("interrupted"):
                     outcome = " -> someone speaks up as you read"
                 else:
-                    outcome = " -> (sign had no readable text)"
+                    outcome = " -> nothing is written on it"
+                    session["last_look"] = f'Nothing is written on the {_tgt}.'
             else:
                 outcome = " -> nothing to read here"
         kb.record_action(f"{atype} {detail}".strip()

@@ -2625,6 +2625,31 @@ namespace LLM_agent {
 			std::string wlow = want;
 			std::transform(wlow.begin(), wlow.end(), wlow.begin(), ::tolower);
 			const Tile_coord at = av->get_tile();
+			// A thing, by its tile: in combat a player breaks a locked chest or
+			// door with a click on it.
+			long thing_tx = -1;
+			long thing_ty = -1;
+			if (get_int(action_json, "tx", thing_tx) && get_int(action_json, "ty", thing_ty)) {
+				Game_object_vector things;
+				Game_object::find_nearby(things, at, -1, 12, 128);
+				for (Game_object* thing : things) {
+					const Tile_coord tt = thing ? thing->get_tile() : at;
+					if (!thing || thing->as_actor() || tt.tx != thing_tx || tt.ty != thing_ty || thing->get_name().empty()
+						|| (!wlow.empty() && lower(thing->get_name()).find(wlow) == std::string::npos)) {
+						continue;
+					}
+					const int hp = thing->get_effective_obj_hp();
+					if (!hp) {
+						return "{\"ok\":false,\"error\":\"no blow can break the " + json_escape(thing->get_name()) + "\"}";
+					}
+					av->set_target(thing, true);
+					if (!gwin->in_combat()) {
+						ActionCombat(nullptr);
+					}
+					return "{\"ok\":true,\"did\":\"attack\"," + json_str("target", thing->get_name()) + ","
+						   + json_int("strength", hp) + "}";
+				}
+			}
 			std::vector<Actor*> npcs;
 			gwin->get_nearby_npcs(npcs);
 			Actor* best = nullptr;
@@ -3202,6 +3227,26 @@ namespace LLM_agent {
 				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
+				}
+			}
+			// Papers in a desk or chest before us that isn't locked: tx,ty is the
+			// desk. "which" tells several of the same name apart, from 1.
+			long which = 1;
+			get_int(action_json, "which", which);
+			int inside = 0;
+			for (Game_object* obj : objs) {
+				Container_game_object* const box = obj && !obj->as_actor() ? obj->as_container() : nullptr;
+				const Tile_coord             bt  = obj ? obj->get_tile() : at;
+				if (!box || wlow.empty() || bt.tx != read_tx || bt.ty != read_ty || bt.distance(at) > 8
+					|| lower(obj->get_name()).find("locked") != std::string::npos) {
+					continue;
+				}
+				Game_object_vector things;
+				box->get_objects(things, c_any_shapenum, c_any_qual, c_any_framenum);
+				for (Game_object* thing : things) {
+					if (thing && lower(thing->get_name()).find(wlow) != std::string::npos && ++inside == which) {
+						best = thing;
+					}
 				}
 			}
 			if (!best) {
