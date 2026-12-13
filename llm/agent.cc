@@ -1817,7 +1817,8 @@ namespace LLM_agent {
 				idx = conv->locate_answer(text.c_str());
 			}
 			if (idx < 0 || idx >= conv->get_num_answers()) {
-				return "{\"ok\":false,\"error\":\"answer out of range\"}";
+				const string what = text.empty() ? "answer number " + std::to_string(idx) : "'" + text + "'";
+				return "{\"ok\":false," + json_str("error", what + " is not one of the answers on offer right now") + "}";
 			}
 			// The conversation input loop accepts keys '1'..'9' then 'a'..
 			constexpr static const char keys[] = "123456789abcdefghijklmnopqrstuvwxyz";
