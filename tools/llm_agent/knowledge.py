@@ -985,10 +985,13 @@ class KnowledgeBase:
         for fld in ("topics_offered", "topics_asked"):
             if rec.get(fld):
                 rec[fld] = [t for t in rec[fld] if not self._is_reply(t)]
-        choices = [c for c in choices if not self._is_reply(c)]
-        if not choices:
+        # Only a menu you can say goodbye from lists topics. Without one it is a
+        # question ("What wouldst thou like to buy?": nothing, mutton, beef...).
+        if not any(str(c).strip().lower() in ("bye", "goodbye", "farewell", "leave")
+                   for c in choices):
             rec["_cur_menu_sig"] = None
             return
+        choices = [c for c in choices if not self._is_reply(c)]
         # Flat union (kept for back-compat / quick 'ever seen' checks).
         seen = rec.setdefault("topics_offered", [])
         for c in choices:
@@ -1023,7 +1026,7 @@ class KnowledgeBase:
         rec = self._npc_rec(npc)
         asked = rec.setdefault("topics_asked", [])
         topic = str(topic).strip()
-        if self._is_reply(topic):
+        if self._is_reply(topic) or rec.get("_cur_menu_sig") is None:
             self._npc_transcript_add(npc, {"me": topic})
             return
         if topic and topic not in asked:

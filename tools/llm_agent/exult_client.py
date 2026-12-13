@@ -18,6 +18,7 @@ This module wraps that protocol in a small synchronous client.
 from __future__ import annotations
 
 import json
+import re
 import socket
 import time
 from typing import Any, Optional
@@ -97,7 +98,12 @@ class ExultClient:
         return self.request({"cmd": "ping"})
 
     def observe(self) -> dict:
-        return self.request({"cmd": "observe"})
+        state = self.request({"cmd": "observe"})
+        # '^' in the game's text means "capital next" (Exult's font draws it so).
+        if isinstance(state, dict) and isinstance(state.get("npc_text"), str):
+            state["npc_text"] = re.sub(r"\^(.?)", lambda m: m.group(1).upper(),
+                                       state["npc_text"])
+        return state
 
     def act(self, action: dict) -> dict:
         return self.request({"cmd": "act", "action": action})

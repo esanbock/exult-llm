@@ -1413,9 +1413,10 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                 f"{state.get('number_min', 0)} and {state.get('number_max', 0)}"
                 + (f" (in steps of {state.get('number_step')})"
                    if (state.get("number_step") or 1) > 1 else "")
-                + '. Reply with {"type":"set_number","value":N}. If the speaker '
+                + '. Reply with {"type":"set_number","value":N}.'
+                + _tip(" If the speaker "
                 "asked a question, N is your ANSWER to it - work it out from "
-                "what you know or carry (e.g. a map); a wrong number counts.")}
+                "what you know or carry (e.g. a map); a wrong number counts."))}
            if state.get("number_prompt") else {}),
         **({"parting_words": state["_parting_words"]}
            if state.get("_parting_words") else {}),
