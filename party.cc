@@ -32,6 +32,7 @@
 #include "dir.h"
 #include "exult.h"
 #include "frameseq.h"
+#include "gamemap.h"
 #include "gamewin.h"
 #include "ignore_unused_variable_warning.h"
 #include "schedule.h"
@@ -39,6 +40,10 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+
+#ifdef USE_LLM_AGENT
+#	include "llm/agentserver.h"
+#endif
 
 using std::cout;
 using std::endl;
@@ -441,6 +446,21 @@ inline bool Clear_to_leader(
 
 const int max_cost = 10000;
 
+#ifdef USE_LLM_AGENT
+// Is it swamp there, that would poison him?
+static bool Is_swamp(Actor* npc, const Tile_coord& t) {
+	if (t.tz != 0) {
+		return false;
+	}
+	Game_window* gwin = Game_window::get_instance();
+	Map_chunk*   olist = gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk);
+	bool         water;
+	bool         poison;
+	Actor::get_tile_info(npc, gwin, olist, t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, water, poison);
+	return poison;
+}
+#endif
+
 static int Get_cost(
 		Actor*     npc,                       // NPC to take the step.
 		Actor*     leader,                    // NPC he's following.
@@ -480,6 +500,13 @@ static int Get_cost(
 			cost += 16;    // If blocked, try to avoid.
 		}
 	}
+#ifdef USE_LLM_AGENT
+	// A player steers the whole party round a swamp by eye; the agent steers only
+	// the Avatar, and those beside it would wade in.
+	if (LLM_agent::Agent_server_running() && Is_swamp(npc, to) && !Is_swamp(npc, npc->get_tile())) {
+		cost += 64;
+	}
+#endif
 	return cost;
 }
 

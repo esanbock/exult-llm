@@ -660,6 +660,9 @@ namespace {
 // Main-thread only (all pathfinding runs on the main thread).
 long g_pathfind_budget = -1;
 
+// May an agent goto lead through a swamp? Only when it asks to, or is in one.
+bool g_may_wade = false;
+
 // Back-compat name some code referenced; true when a budget is active.
 bool g_bounded_pathfind = false;
 
@@ -3185,6 +3188,9 @@ namespace LLM_agent {
 				return "{\"ok\":false,\"error\":\"no avatar\"}";
 			}
 			const Tile_coord at = av->get_tile();
+			long wade = 0;
+			get_int(action_json, "wade", wade);
+			g_may_wade = wade != 0 || poisons_at(av, at);
 			long tx = -1;
 			long ty = -1;
 			Tile_coord dest(0, 0, at.tz);
@@ -3434,6 +3440,20 @@ namespace LLM_agent {
 						return "{\"ok\":true,\"did\":\"goto\",\"stepped\":true,"
 							   + json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + "}";
 					}
+				}
+			}
+			// Is it only a swamp that is in the way?
+			if (!g_may_wade) {
+				g_may_wade        = true;
+				g_pathfind_budget = 30000;
+				const bool wet    = agent_walk_to(av, dest, static_cast<int>(speed));
+				g_may_wade        = false;
+				if (wet) {
+					av->stop();
+					av->set_action(nullptr);
+					return "{\"ok\":false,\"swamp\":true,\"error\":\"the only way found there leads through a "
+						   "SWAMP, which poisons all of you. Go round it by another way, or add "
+						   "\\\"wade\\\":true to walk through it all the same.\"}";
 				}
 			}
 			// Say so if it is the tile itself that nobody can stand on (rock,

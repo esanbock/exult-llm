@@ -429,6 +429,8 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             {"tx":<int>,"ty":<int>} for an absolute tile. You may also add
             {"tz":<int>} to target a specific ELEVATION (0=ground, >0=up a
             wall/floor, <0=underground); omit tz to target your current level.
+            It keeps out of swamps, which poison the whole party; when there is
+            no other way it says so, and {"wade":true} walks through.
             To reach a person/item on a DIFFERENT level, goto with their tz.
             {"name":"B7"} walks to building B7 (see buildings_nearby); a
             person you can't see is looked for in the building you last
@@ -1322,7 +1324,8 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
     if _hurt:
         state["health_changed"] = _hurt
     if session is not None:
-        session["_tell"] = {"hp_told": _hp, "foes_told": _now}
+        session["_tell"] = {"hp_told": _hp, "foes_told": _now,
+                            "trouble_told": _trouble(state)}
     # Blows struck since the last turn, summed up: without them a fight is only
     # people vanishing, and nobody can tell whether friend or stranger won it.
     _blows = state.pop("blows", None)
@@ -1557,6 +1560,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # a companion's a word in the party list, and both were overlooked.
         "hungry": _who_is_hungry(state),
         "wounded": _who_is_wounded(state),
+        "poisoned": _who_is_poisoned(state),
         "enemies": state.get("enemies") or None,
         "fight": state.get("fight") or None,
         "health_changed": state.get("health_changed") or None,
@@ -2154,6 +2158,35 @@ def _who_is_wounded(state: dict) -> str:
                      for f, n, m in sorted(hurt, key=lambda h: h[:2])) or None
 
 
+def _who_is_poisoned(state: dict) -> str:
+    """Everyone in the party, yourself too, who loses health to poison."""
+    who = (["YOU"] if "poisoned" in ((state.get("player") or {}).get("conditions") or [])
+           else []) + [m.get("name") or "?" for m in state.get("party_members") or []
+                       if m.get("poisoned") and not m.get("dead")]
+    return (", ".join(who) + " - losing health until it is cured or wears off"
+            if who else None)
+
+
+def _trouble(state: dict) -> dict:
+    """What a player breaks off a walk for, by a name for each: somebody newly
+    poisoned, near death or left behind."""
+    out = {}
+    if "poisoned" in ((state.get("player") or {}).get("conditions") or []):
+        out["poison"] = "you are POISONED"
+    for m in state.get("party_members") or []:
+        n = m.get("name") or "?"
+        if m.get("dead"):
+            continue
+        if m.get("poisoned"):
+            out.setdefault("poison", f"{n} is POISONED")
+        if (m.get("hp") or 0) * 3 <= (m.get("max_hp") or 0):
+            out["hurt " + n] = f"{n} is badly hurt, {m.get('hp')} of {m.get('max_hp')} health"
+        if max(abs(m.get("dx") or 0), abs(m.get("dy") or 0)) > 30:
+            out["lost " + n] = (f"{n} has been left behind, "
+                                f"{_compass(m.get('dx') or 0, m.get('dy') or 0)} tiles away")
+    return out
+
+
 def _who_is_hungry(state: dict) -> str:
     """Everyone in the party, yourself too, who needs to eat; worst first."""
     p = state.get("player") or {}
@@ -2378,6 +2411,8 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
             if isinstance(action.get(_akey), str) and action[_akey]:
                 action["text"] = action.pop(_akey)
                 break
+    if isinstance(action.get("wade"), bool):
+        action["wade"] = int(action["wade"])
     # "talk" without a name goes to whoever is nearest: {"type":"talk",
     # "npc":"Rutherford"} had the waitress answer.
     if action.get("type") == "talk" and not action.get("name"):
@@ -4337,6 +4372,18 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # its own thinking accumulating over time.
             _tp = _obj.get("topic") or _obj.get("topics") or _obj.get("add_topic")
             _tp_items = _tp if isinstance(_tp, list) else ([_tp] if _tp else [])
+            # A bare "note" beside the action: it belongs to the topic named next
+            # to it; with none there is nothing to file it under, and it must not
+            # vanish without a word.
+            _ln = _obj.get("note")
+            if isinstance(_ln, str) and _ln.strip():
+                if len(_tp_items) == 1 and isinstance(_tp_items[0], str):
+                    _tp_items = [{"name": _tp_items[0], "note": _ln}]
+                else:
+                    session["last_bump"] = (
+                        'Your "note" was NOT kept: say what it is about - "topic": '
+                        '{"name": "...", "note": "..."} or "person": {"name": "...", '
+                        '"note": "..."}.')
             for t in _tp_items:
                 if isinstance(t, dict) and (t.get("name") or t.get("topic")):
                     tname = str(t.get("name") or t.get("topic"))
@@ -6019,6 +6066,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if _gc:
             kb.record_guard(_gc)
         result = exult.act(action)
+    if isinstance(action, dict) and action.get("type") == "goto":
+        session["wade"] = action.get("wade") or 0
     # A walk INTO a building that found no path (its door isn't known and
     # the middle of the floor happens to be a wall or a table): try other
     # spots inside it - any one reached means you are in. Seen live: the
@@ -6052,7 +6101,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # Too far to plan in one go: follow ways walked before, if they lead there.
     if (isinstance(action, dict) and action.get("type") == "goto"
             and action.get("tx") is not None and isinstance(result, dict)
-            and not result.get("ok") and "no path" in str(result.get("error", ""))
+            and not result.get("ok")
+            and ("no path" in str(result.get("error", "")) or result.get("swamp"))
             and kb is not None):
         result = _walk_the_trail(exult, kb, state, (action["tx"], action["ty"]),
                                  result, session, step)
@@ -6812,17 +6862,13 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     # Enemies already here when we set out don't stop us: we may be fleeing.
     _known = {n.get("id") for n in state.get("nearby") or [] if n.get("hostile")}
     hp = pp.get("hp") or 0
-
-    def badly(st) -> dict:
-        """Companions near death: name -> (health, full health)."""
-        return {m.get("name"): (m.get("hp") or 0, m.get("max_hp") or 0)
-                for m in st.get("party_members") or []
-                if (m.get("hp") or 0) * 3 <= (m.get("max_hp") or 0)}
-    _badly = badly(state)
+    _before = _trouble(state)
     _end = time.time() + 420
 
     def plan(pt) -> bool:
-        r = exult.act({"type": "goto", "tx": pt[0], "ty": pt[1]})
+        r = exult.act({"type": "goto", "tx": pt[0], "ty": pt[1],
+                       "wade": session.get("wade") or 0})
+        w["swamp"] = isinstance(r, dict) and bool(r.get("swamp"))
         return isinstance(r, dict) and bool(r.get("ok"))
 
     def walk(pt) -> bool:
@@ -6835,8 +6881,7 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             w["at"] = at = (q.get("tx"), q.get("ty"))
             still = still + 1 if at == last and not st.get("moving") else 0
             last = at
-            hurt = next((f"{m} is badly hurt, {h} of {full} health"
-                         for m, (h, full) in badly(st).items() if m not in _badly), None)
+            hurt = next((t for k, t in _trouble(st).items() if k not in _before), None)
             foe = next((str(n.get("name")) + " is "
                         + (f"attacking {n['attacking']}" if n.get("attacking") else "near")
                         for n in st.get("nearby") or [] if n.get("hostile")
@@ -6911,6 +6956,8 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
             elif len(tried) >= 8 and not w["stop"]:
                 w["stop"] = "could not get any further"
     at = w["at"]
+    if w.get("swamp") and w["stop"].startswith("found no way"):
+        w["stop"] += " but through a SWAMP, which poisons all of you (\"wade\":true does it)"
     session["trail_at"] = at
     if not w["stop"]:
         r = exult.act({"type": "goto", "tx": goal[0], "ty": goal[1]})
@@ -6941,6 +6988,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     _still = 0
     st = {}
     _reissues, _reissue_xy = 0, None
+    _before, _bad = None, None
     for _i in range(_MAX_POLLS):
         _t.sleep(_POLL_DELAY)
         try:
@@ -6959,6 +7007,13 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         _still_walking = moving and _i == _MAX_POLLS - 1
         if st.get("held"):
             break                       # attacked on the way: time has stopped
+        _now_bad = _trouble(st)
+        if _before is None:
+            _before = session.get("trouble_told", _now_bad) if session is not None else _now_bad
+        _bad = next((t for k, t in _now_bad.items() if k not in _before), None)
+        if _bad:
+            exult.act({"type": "stop"})
+            break
         if not moving:
             # The engine drops the walk when it stops to open a door on the
             # way (seen live: every goto through a doorway ended two tiles
@@ -6970,7 +7025,8 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
                 _reissue_xy = xy
                 _reissues += 1
                 try:
-                    _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1]})
+                    _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1],
+                                    "wade": (session or {}).get("wade") or 0})
                 except Exception:
                     break
                 if isinstance(_r, dict) and _r.get("ok") and not _r.get("arrived"):
@@ -6994,6 +7050,9 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     # says ok when it STARTS a walk, so without this a target with no open path
     # (inside a closed building, behind a wall) looks like a success.
     _tgt = session.pop("goto_target", None) if session is not None else None
+    if _bad and session is not None:
+        session["last_bump"] = f"You broke off your walk: {_bad}."
+        return
     if _tgt and p.get("tx") is not None:
         _gx, _gy, _gname, _z0 = _tgt
         _d = max(abs(_gx - p["tx"]), abs(_gy - p["ty"]))

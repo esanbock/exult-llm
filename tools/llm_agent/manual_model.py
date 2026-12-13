@@ -145,6 +145,8 @@ def show(p, keys=(), full=False, system=False):
             print(k.upper().replace("HEALTH_CHANGED", "HEALTH") + ":", b)
     if v.get("wounded"):
         print("WOUNDED:", v["wounded"])
+    if v.get("poisoned"):
+        print("POISONED:", v["poisoned"])
     if v.get("hungry"):
         print("HUNGRY:", v["hungry"])
     if pl.get("spells"):
