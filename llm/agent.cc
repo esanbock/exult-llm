@@ -1546,12 +1546,12 @@ namespace LLM_agent {
 						? av->get_readied(backpack)->as_container() : nullptr;
 				std::vector<Container_game_object*> st;
 				if (pk) { st.push_back(pk); }
-				while (!st.empty() && cc < 40) {
+				while (!st.empty() && cc < 300) {
 					Container_game_object* c = st.back();
 					st.pop_back();
 					Object_iterator it(c->get_objects());
 					Game_object* inner;
-					while ((inner = it.get_next()) != nullptr && cc < 40) {
+					while ((inner = it.get_next()) != nullptr && cc < 300) {
 						if (!inner->get_name().empty()) {
 							if (!cf) { os << ','; }
 							cf = false;
@@ -2765,12 +2765,12 @@ namespace LLM_agent {
 			if (pack) {
 				stack.push_back(pack);
 			}
-			while (!stack.empty() && ccount < 40) {
+			while (!stack.empty() && ccount < 300) {
 				Container_game_object* c = stack.back();
 				stack.pop_back();
 				Object_iterator it(c->get_objects());
 				Game_object* inner;
-				while ((inner = it.get_next()) != nullptr && ccount < 40) {
+				while ((inner = it.get_next()) != nullptr && ccount < 300) {
 					if (!inner->get_name().empty()) {
 						if (!cfirst) {
 							inv << ',';

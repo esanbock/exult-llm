@@ -1595,7 +1595,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             # ALWAYS-ON inventory so the agent knows what it holds without
             # spending a turn on the 'inventory' tool (a human always sees this).
             "worn": p.get("worn") or {},
-            "carrying": p.get("carrying") or [],
+            "carrying": _tally(p.get("carrying") or []),
             **({"mana": p.get("mana"), "spells": _spell_list(p["spells"])} if p.get("spells") else {}),
             **({"stats": dict(p["stats"], note=(
                 "training_points are what a trainer spends (with his fee) to raise "
@@ -2220,6 +2220,14 @@ def _wait_for_stragglers(exult, trouble: dict, told: dict) -> bool:
                for m in st.get("party_members") or [] if not m.get("dead")):
             return True
     return not any(k not in told for k in _trouble(exult.observe()))
+
+
+def _tally(names: list) -> list:
+    """The same things counted together, in the order found: "torch x2"."""
+    n = {}
+    for name in names:
+        n[name] = n.get(name, 0) + 1
+    return [f"{k} x{c}" if c > 1 else k for k, c in n.items()]
 
 
 def _who_is_hungry(state: dict) -> str:
@@ -6502,7 +6510,22 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     return next((m.get("food") for m in (_st.get("party_members") or [])
                                  if str(m.get("name")) == _eater), None)
                 _f0 = _food_of(state)
-                if _eater is not None:
+                if "potion" in str(result.get("object") or "").lower():
+                    # A potion is drunk for what it does, not to fill anybody.
+                    try:
+                        _st1 = exult.observe()
+                    except Exception:
+                        _st1 = state
+                    def _hp_of(_st):
+                        return next((m.get("hp") for m in
+                                     [dict(_st.get("player") or {}, name=None)]
+                                     + (_st.get("party_members") or [])
+                                     if m.get("name") == _eater), None)
+                    if _hp_of(_st1) != _hp_of(state):
+                        outcome += (f" ({_eater or 'your'} health"
+                                    f" {_hp_of(state)}->{_hp_of(_st1)})")
+                    _f0 = None
+                elif _eater is not None:
                     _eating = any(w in str(result.get("object") or "").lower()
                                   for w in _FOOD_WORDS)
                 if _eating and _f0 is not None:
