@@ -717,6 +717,7 @@ void Usecode_internal::show_npc_face(
 		init_conversation();    // jsf-Added 4/20/01 for SI-Lydia.
 	}
 	gwin->paint_dirty();
+	conv->set_face_npc(shape, npc ? npc->get_npc_num() : -1);
 	conv->show_face(shape, frame, slot);
 	//	user_choice = 0;     // Seems like a good idea.
 	// Also seems to create a conversation bug in Test of Love :-(

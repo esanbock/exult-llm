@@ -25,6 +25,7 @@
 
 #include <array>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -49,6 +50,8 @@ private:
 	std::vector<std::string>             answers;
 	std::deque<std::vector<std::string>> answer_stack;
 	std::string                          last_npc_text;    // Most recent NPC line (for LLM agent).
+	std::map<int, int>                   face_npcs;        // Whose face each one is: face # -> NPC #.
+	int                                  last_speaker = -1;    // NPC # who said last_npc_text, or -1.
 
 public:
 	inline int get_num_answers() const {
@@ -64,6 +67,15 @@ public:
 	// The most recent line spoken by an NPC in the current conversation.
 	inline const std::string& get_last_npc_text() const {
 		return last_npc_text;
+	}
+
+	// Who said it: an NPC number, or -1 if the face is nobody's.
+	inline int get_last_speaker() const {
+		return last_speaker;
+	}
+
+	inline void set_face_npc(int face, int npc_num) {
+		face_npcs[face] = npc_num;
 	}
 
 	inline int get_num_faces_on_screen() const {

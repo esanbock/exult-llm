@@ -15,7 +15,13 @@ as before. Instead of drawing widgets, each `set_*` stores the value in a
 thread-safe snapshot and pushes a delta to every connected browser over
 Server-Sent Events (SSE).
 
-Endpoints (all on one port, bound to 0.0.0.0 so remote machines can reach it):
+Other machines can only reach it with a password: HTTP basic authentication, any
+user name, with INSPECTOR_PASSWORD from inspector.env beside this file (not in
+git; made up at random the first time it is needed). Without a password the
+server stays on 127.0.0.1 whatever host it was given. Nothing here is encrypted,
+so this is for a home network, not the internet.
+
+Endpoints (all on one port):
   GET  /              -> the self-contained HTML/JS inspector client
   GET  /state         -> full JSON snapshot of every panel (for initial load)
   GET  /events        -> SSE stream: one `data: {"key":...,"value":...}` per update
@@ -24,14 +30,17 @@ Endpoints (all on one port, bound to 0.0.0.0 so remote machines can reach it):
   POST /turn-window   -> {"turns": N|null}  set temporal-memory window
 
 No third-party dependencies: http.server + threading + json from the stdlib.
-No credentials are ever read or served by this module.
+The password is never printed or served.
 """
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 import os
 import queue
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional
@@ -41,10 +50,36 @@ from typing import Any, Dict, List, Optional
 _TEXT_KEYS = (
     "room", "action_digest",
     "gstatus", "plot", "inventory", "dialog", "quests",
-    "tool_stats", "context_dump", "area_map", "answer", "thinking",
+    "plan", "tool_stats", "context_dump", "area_map", "answer", "thinking",
 )
 # Panels pushed as structured data (lists/dicts) rendered specially by the client.
 _STRUCT_KEYS = ("topics_tree", "npc_tree", "resolved", "stats_kv", "turn_log", "notes", "guard_stats")
+
+
+_ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inspector.env")
+
+
+def _password() -> str:
+    """INSPECTOR_PASSWORD from the environment or inspector.env; if there is
+    neither, make one up and write the file. "" if that can't be done."""
+    pw = os.environ.get("INSPECTOR_PASSWORD", "").strip()
+    if pw:
+        return pw
+    try:
+        with open(_ENV_FILE, encoding="utf-8-sig") as f:
+            for line in f:
+                k, _, v = line.partition("=")
+                if k.strip() == "INSPECTOR_PASSWORD" and v.strip():
+                    return v.strip().strip("\"'")
+    except OSError:
+        pass
+    pw = secrets.token_urlsafe(12)
+    try:
+        with open(_ENV_FILE, "a", encoding="utf-8") as f:
+            f.write(f"# Password for the agent's web inspector (any user name).\nINSPECTOR_PASSWORD={pw}\n")
+        return pw
+    except OSError:
+        return ""
 
 
 def _primary_lan_ip() -> Optional[str]:
@@ -98,7 +133,7 @@ class InspectorServer:
 
         # Rolling turn log pairing reasoning with the action/result it produced
         # (mirrors the tkinter version's combined log).
-        self._MAX_TURNS = 50
+        self._MAX_TURNS = 300
         self._cur_turn = 0
         self._turn_log: List[Dict[str, Any]] = []
         self._pending_reason = ""
@@ -120,6 +155,12 @@ class InspectorServer:
 
     def start(self) -> None:
         """Start the HTTP server on a daemon thread and return immediately."""
+        self.password = ""
+        if self._host not in ("127.0.0.1", "localhost", "::1"):
+            self.password = _password()
+            if not self.password:
+                print("[inspector] no password could be set: this machine only")
+                self._host = "127.0.0.1"
         handler = _make_handler(self)
         try:
             self._httpd = ThreadingHTTPServer((self._host, self._port), handler)
@@ -137,7 +178,7 @@ class InspectorServer:
         if self._host in ("", "0.0.0.0"):
             url_host = _primary_lan_ip() or "<this-machine-ip>"
         print(f"[inspector] serving on http://{url_host}:{self._port}/  "
-              f"(open this in a browser on the Windows box)")
+              + ("(password: see inspector.env)" if self.password else "(this machine only)"))
 
     def mainloop(self) -> None:
         """Block forever (server runs on its own thread). Provided so the
@@ -220,6 +261,9 @@ class InspectorServer:
 
     def set_gstatus(self, text: str) -> None:
         self._broadcast("gstatus", text)
+
+    def set_plan(self, text: str) -> None:
+        self._broadcast("plan", text)
 
     def set_plot(self, text: str) -> None:
         self._broadcast("plot", text)
@@ -390,7 +434,6 @@ def _make_handler(server: "InspectorServer"):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
@@ -410,8 +453,33 @@ def _make_handler(server: "InspectorServer"):
             except Exception:
                 return {}
 
+        def _allowed(self) -> bool:
+            """Right password, and (for a POST) sent by our own page rather than
+            by some other site open in the same browser."""
+            if server.password:
+                kind, _, cred = self.headers.get("Authorization", "").partition(" ")
+                given = b""
+                if kind.lower() == "basic":
+                    try:
+                        given = base64.b64decode(cred).partition(b":")[2]
+                    except ValueError:
+                        pass
+                if not hmac.compare_digest(given, server.password.encode("utf-8")):
+                    self._send(401, b"password needed", "text/plain",
+                               {"WWW-Authenticate": 'Basic realm="Exult agent inspector"',
+                                "Connection": "close"})
+                    return False
+            origin = self.headers.get("Origin")
+            if (self.command == "POST" and origin
+                    and origin.partition("://")[2] != self.headers.get("Host")):
+                self._send(403, b"wrong origin", "text/plain", {"Connection": "close"})
+                return False
+            return True
+
         # -- routes -----------------------------------------------------------
         def do_GET(self):  # noqa: N802
+            if not self._allowed():
+                return
             if self.path == "/" or self.path.startswith("/index"):
                 self._send(200, _INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
             elif self.path == "/state":
@@ -422,6 +490,8 @@ def _make_handler(server: "InspectorServer"):
                 self._send(404, b"not found", "text/plain")
 
         def do_POST(self):  # noqa: N802
+            if not self._allowed():
+                return
             if self.path == "/ask":
                 q = (self._read_json() or {}).get("question", "")
                 server._remote_ask(str(q))
@@ -458,7 +528,6 @@ def _make_handler(server: "InspectorServer"):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "keep-alive")
-            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             q = server._subscribe()
             try:
@@ -532,7 +601,7 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   .now-reason{color:#cdd6e0;margin:6px 0;white-space:pre-wrap;}
   .now-think{color:var(--think);font-size:12px;white-space:pre-wrap;opacity:.85;border-left:2px solid var(--think);padding-left:8px;margin-top:6px;}
   /* live feed */
-  #feed .body{max-height:340px;padding:4px 0;}
+  #feed .body{max-height:560px;padding:4px 0;}
   .frow{padding:3px 10px;border-bottom:1px solid #14181e;display:flex;gap:8px;}
   .frow .ft{color:var(--warn);flex:0 0 46px;}
   .frow .fa{flex:1;min-width:0;}
@@ -575,8 +644,8 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   <input id="askbox" placeholder="Ask the agent…" size="22"/>
   <button id="askbtn">Ask</button>
   <button id="savebtn">Save</button>
-  <select id="turnwin" title="Action-log memory window (default 450; auto-shrinks under context pressure)">
-    <option value="default">mem: default (450)</option>
+  <select id="turnwin" title="Action-log memory window (default 30 lines; auto-shrinks under context pressure)">
+    <option value="default">mem: default (30)</option>
     <option value="100">100</option><option value="200">200</option>
     <option value="300">300</option><option value="450">450</option>
     <option value="600">600</option><option value="800">800</option><option value="1000">1000</option>
@@ -591,6 +660,8 @@ _INDEX_HTML = r"""<!DOCTYPE html>
 <main>
   <!-- LEFT: the turn (centerpiece) + live feed -->
   <div class="stack">
+    <div class="card"><h2>Plan — the quest, its next step, and why</h2>
+      <div class="body pre" id="p-plan" style="font-size:14px;color:var(--warn);"></div></div>
     <div class="card" id="now"><h2>Now — action · reasoning · thinking · outcome</h2>
       <div class="body">
         <div class="now-act" id="now-act">—</div>
@@ -606,10 +677,10 @@ _INDEX_HTML = r"""<!DOCTYPE html>
   <!-- RIGHT rail: plot, quests, notes, stats (priority order) -->
   <div class="stack">
     <div class="card tall"><h2>Plot</h2><div class="body" id="p-plot"></div></div>
-    <div class="card tall"><h2>Earlier this session (scrolled-off digest)</h2><div class="body pre" id="p-action_digest"></div></div>
+    <div class="card tall"><h2>What I did last</h2><div class="body pre" id="p-action_digest"></div></div>
     <div class="card tall"><h2>Open quests</h2><div class="body" id="p-quests"></div></div>
     <div class="card tall"><h2>Resolved quests</h2><div class="body" id="p-resolved"></div></div>
-    <div class="card tall"><h2>Notes / Journal</h2><div class="body" id="p-notes"></div></div>
+    <div class="card tall"><h2>My notes on people</h2><div class="body" id="p-notes"></div></div>
     <div class="card tall"><h2>Stats</h2><div class="body" id="p-stats_kv"></div></div>
     <div class="card tall"><h2>Guard firings (this run)</h2><div class="body" id="p-guard_stats"></div></div>
     <div class="card tall"><h2>Inventory</h2><div class="body pre" id="p-inventory"></div></div>
@@ -695,6 +766,8 @@ function renderQuests(data){
     if(q.npc) h+=' <span class="child dim">['+esc(q.npc)+']</span>';
     if(!indent && q.prereqs_unmet && q.prereqs_unmet.length)
       h+='<div class="child dim" style="color:#e0857a;">⛔ blocked on: '+esc(q.prereqs_unmet.join(", "))+'</div>';
+    if(q.next) h+='<div class="child">next: '+esc(q.next)+(q.where||q.who?' <span class="child dim">('+esc([q.who,q.where].filter(Boolean).join(", "))+')</span>':'')+'</div>';
+    if(q.why) h+='<div class="child dim">why: '+esc(q.why)+'</div>';
     if(q.notes) h+='<div class="child dim">'+esc(String(q.notes).slice(0,110))+'</div>';
     row.innerHTML=h; box.appendChild(row);
   }
@@ -779,7 +852,7 @@ function applySnapshot(s){
   setText("c-turn","turn "+(s.turn||0));
   setText("c-model", s.title? "" : "");
   apply("context",{pct:s.context_pct||0,label:s.context_label||""});
-  ["gstatus","plot","area_map","inventory","dialog","tool_stats","context_dump","room","action_digest"].forEach(k=>apply(k,s[k]));
+  ["plan","gstatus","plot","area_map","inventory","dialog","tool_stats","context_dump","room","action_digest"].forEach(k=>apply(k,s[k]));
   apply("turn_log",s.turn_log||[]);apply("stats_kv",s.stats_kv||{});apply("notes",s.notes||[]);
   apply("npc_tree",s.npc_tree||[]);apply("topics_tree",s.topics_tree||[]);apply("resolved",s.resolved||[]);
   apply("quests_data",s.quests_data||{});

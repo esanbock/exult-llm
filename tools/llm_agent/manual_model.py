@@ -32,9 +32,10 @@ PENDING = os.path.join(DIR, "pending.json")
 # Shown in full by default; the rest is summarised (ask with --keys/--full).
 _SHOW = ("room_description", "you_appear_to_be_in", "nearby", "party", "objects",
          "doors", "npc_text", "answers", "ambient_speech", "alert",
-         "NO_PROGRESS_WARNING", "HUNGER_WARNING", "story_so_far_is_old",
+         "NO_PROGRESS_WARNING", "HUNGER_WARNING", "story_so_far_update_due",
+         "you_are_in_or_at", "people_here",
          "look_description", "examined", "local_map", "area_map", "recalled",
-         "quest_detail", "buildings_nearby", "leads_to_follow", "current_quest")
+         "quest_detail", "buildings_nearby", "leads_to_follow", "quests")
 
 
 def _write(path, text):
@@ -142,7 +143,8 @@ def show(p, keys=(), full=False, system=False):
     print("carrying:", ", ".join(pl.get("carrying") or []), "| worn:", pl.get("worn"))
     conv = bool(v.get("conversation_in_progress"))
     base = (("npc_text", "answers", "not_yet_asked_this_npc", "already_asked_this_npc",
-             "number_question", "alert", "ambient_speech") if conv else _SHOW)
+             "number_question", "my_notes_on_them", "recalled", "story_so_far_update_due",
+             "alert", "ambient_speech") if conv else _SHOW)
     for k in list(base) + [k for k in keys if k not in base]:
         val = v.get(k)
         if val in (None, [], {}, ""):
@@ -156,12 +158,9 @@ def show(p, keys=(), full=False, system=False):
             for it in val:
                 print("   ", it)
         else:
-            print(f"{k}: {val if isinstance(val, str) else json.dumps(val, indent=1)}")
+            print(f"{k}: {val if isinstance(val, str) else json.dumps(val, indent=1, ensure_ascii=False)}")
     if conv:
         return
-    q = (v.get("quests") or {}).get("open") or []
-    if q:
-        print("quests:", "; ".join(f"{x.get('title')}(P{x.get('priority')})" for x in q))
     if v.get("story_so_far"):
         print("story_so_far:", v["story_so_far"])
     al = v.get("action_log") or []
@@ -201,13 +200,13 @@ def turn(argv):
         _write(os.path.join(DIR, f"reply_{p['seq']}.txt"), reply)
         last = p["seq"]
         t0 = time.time()
-        while time.time() - t0 < 180:
+        while time.time() - t0 < 480:      # a long walk is one turn
             p = _pending()
             if p and p["seq"] > last:
                 break
             time.sleep(0.2)
         else:
-            print("no new prompt within 180s (is the driver running?)")
+            print("no new prompt within 480s (is the driver running?)")
             return 1
     if not p:
         print("no prompt yet")

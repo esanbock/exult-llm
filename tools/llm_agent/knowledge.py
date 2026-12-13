@@ -9,7 +9,7 @@ Maintains three things the LLM builds up as it plays:
                unfinished prerequisites) and sorts them by priority.
   * NPCS     - per-NPC notes (what they said, what they want, leads they gave)
                plus how many times we've spoken to them.
-  * JOURNAL  - a chronological log of noteworthy dialog/observations.
+  * TRAIL    - the ways you have walked, so a long trip can follow them again.
 
 The LLM manipulates this via meta-tools (add_quest/update_quest/note_npc/query),
 and the driver feeds a compact, priority-sorted summary back into each prompt so
@@ -44,7 +44,6 @@ class KnowledgeBase:
         # agent can understand a theme across everyone, not just per-person.
         # slug -> {name, mentions:[{npc,said}], npcs:[names], first_step,last_step}
         self.topics: dict[str, dict] = {}
-        self.journal: list[str] = []
         # Persistent "mental map": discovered places (towns, buildings, caves,
         # landmarks) as name -> {name, tx, ty, kind, notes}. Grows over time so
         # the agent can navigate a large multi-region world.
@@ -78,13 +77,14 @@ class KnowledgeBase:
         # steering even long after a hint's short "active" window expires.
         # Each: {"step":int, "text":str}
         self.hints: list[dict] = []
-        # Persistent OBSERVATION memory: notable things seen and ambient speech
-        # overheard, deduped and filtered so it is not just a dump of every tile
-        # every turn. Each: {"step":int, "kind":str, "text":str}
-        self.observations: list[dict] = []
+        # Ways walked: points, and which point was walked to from which.
+        self.trail: dict = {"nodes": [], "edges": []}
+        # What has happened since the plot summary was last written.
+        self.summary_news: list[str] = []
         # Leads: people/places an NPC told us to go to ("speak with Gilberto",
         # "ask Christopher's son"), until we meet/visit them or they expire.
         self.leads: list[dict] = []
+        self.party: set = set()               # companions (not "people seen inside")
         self.opened_things: list[str] = []    # names of containers/doors opened
         # Building directory: id ("B3") -> outline, doors, floors, contents,
         # who was seen inside (and when), whether we've been in.
@@ -111,7 +111,7 @@ class KnowledgeBase:
 
     # ----- persistence ---------------------------------------------------
     def to_dict(self) -> dict:
-        return {"quests": self.quests, "npcs": self.npcs, "journal": self.journal,
+        return {"quests": self.quests, "npcs": self.npcs,
                 "dialogue_history": self.dialogue_history,
                 "action_history": self.action_history,
                 "current_quest": self.current_quest,
@@ -121,7 +121,8 @@ class KnowledgeBase:
                 "visited_cells": self.visited_cells,
                 "places": self.places,
                 "hints": self.hints,
-                "observations": self.observations,
+                "trail": self.trail,
+                "summary_news": self.summary_news,
                 "leads": self.leads,
                 "opened_things": self.opened_things,
                 "buildings": self.buildings,
@@ -151,7 +152,6 @@ class KnowledgeBase:
             kb.topics = dict(data.get("topics", {}))
             kb.searched_empty = dict(data.get("searched_empty", {}))
             kb.lifetime_activity = dict(data.get("lifetime_activity", {}) or {})
-            kb.journal = list(data.get("journal", []))
             kb.dialogue_history = list(data.get("dialogue_history", []))
             kb.action_history = list(data.get("action_history", []))
             kb.current_quest = data.get("current_quest") or None
@@ -166,7 +166,8 @@ class KnowledgeBase:
                                           int(_e.get("turn_to", _e.get("turn", 0)) or 0))
             kb.places = dict(data.get("places", {}))
             kb.hints = list(data.get("hints", []))
-            kb.observations = list(data.get("observations", []))
+            kb.trail = dict(data.get("trail") or {"nodes": [], "edges": []})
+            kb.summary_news = list(data.get("summary_news") or [])
             kb.leads = list(data.get("leads", []))
             kb.opened_things = list(data.get("opened_things", []))
             kb.buildings = dict(data.get("buildings", {}))
@@ -180,6 +181,7 @@ class KnowledgeBase:
                     if _t.get("said"):
                         kb.note_leads(_nm, _t["said"])
             kb.episodic_summary = str(data.get("episodic_summary", "") or "")
+            kb._tidy_old_records(data)
             ts = data.get("tool_stats") or {}
             kb.tool_stats = {"turns": int(ts.get("turns", 0)),
                              "parse_fail": int(ts.get("parse_fail", 0)),
@@ -232,7 +234,8 @@ class KnowledgeBase:
 
     def add_quest(self, title: str, priority: int = 5, notes: str = "",
                   depends_on: Optional[list] = None, qid: Optional[str] = None,
-                  status: str = "active", npc: Optional[str] = None) -> str:
+                  status: str = "active", npc: Optional[str] = None,
+                  next_step: str = "", where: str = "", who: str = "") -> str:
         # Merge into a near-duplicate open quest if one exists (unless an
         # explicit qid was given), so we don't accumulate redundant variants.
         if qid is None:
@@ -248,6 +251,7 @@ class KnowledgeBase:
         q["status"] = status or q.get("status", "active")
         if npc:
             q["npc"] = npc
+        self._set_plan(q, next_step, where, who)
         if notes:
             q["notes"] = (q.get("notes", "") + ("\n" if q.get("notes") else "") + notes).strip()
         if depends_on is not None:
@@ -258,17 +262,14 @@ class KnowledgeBase:
         return qid
 
     def update_quest(self, qid: str, **fields: Any) -> bool:
-        # Allow lookup by id or by fuzzy title match.
-        q = self.quests.get(qid)
-        if q is None:
-            for cand in self.quests.values():
-                if _slug(cand.get("title", "")) == _slug(qid):
-                    q = cand
-                    break
+        q = self.find_quest(qid)
         if q is None:
             # Unknown quest: create it so nothing is lost.
-            self.add_quest(fields.get("title", qid), qid=_slug(qid))
-            q = self.quests[_slug(qid)]
+            q = self.quests[self.add_quest(fields.get("title") or qid, qid=_slug(qid))]
+        self._set_plan(q, fields.pop("next_step", ""), fields.pop("where", ""),
+                       fields.pop("who", ""), fields.pop("why", ""))
+        if fields.get("status") == "done" and q.get("status") != "done":
+            self.summary_news.append(f"you finished \"{q.get('title')}\"")
         for k, v in fields.items():
             if k == "notes" and v:
                 q["notes"] = (q.get("notes", "") + ("\n" if q.get("notes") else "") + str(v)).strip()
@@ -279,6 +280,81 @@ class KnowledgeBase:
             elif k in ("status", "title") and v:
                 q[k] = v
         return True
+
+    def _set_plan(self, q: dict, next_step="", where="", who="", why="") -> None:
+        """What to do next for a quest, where, and with whom. The step it
+        replaces is kept, so the quest shows the way it has gone so far."""
+        next_step = str(next_step or "").strip()
+        if next_step and next_step != q.get("next"):
+            if q.get("next"):
+                q["steps"] = (q.get("steps") or [])[-11:] + [q["next"]]
+            q["next"] = next_step[:200]
+            # A new step is somewhere else, with someone else, unless told so.
+            q.pop("where", None)
+            q.pop("who", None)
+            q.pop("why", None)
+        for k, v in (("where", where), ("who", who), ("why", why)):
+            if v:
+                q[k] = (", ".join(map(str, v)) if isinstance(v, list) else str(v))[:200]
+
+    def plan_line(self) -> str:
+        """The quest being worked on, its next step and why: for the stream."""
+        q = self.find_quest(self.current_quest) if self.current_quest else None
+        if q is None or q.get("status") == "done":
+            return ""
+        out = q.get("title", "")
+        if q.get("next"):
+            out += ". Next: " + q["next"]
+            spot = ", ".join(str(q[k]) for k in ("who", "where") if q.get(k))
+            out += f" ({spot})" if spot else ""
+        if q.get("why"):
+            out += ". Why: " + q["why"]
+        return out
+
+    def find_quest(self, title: str) -> Optional[dict]:
+        """A quest by id or title. Open ones first; a few words will do."""
+        want = str(title or "").strip()
+        if not want:
+            return None
+        if want in self.quests:
+            return self.quests[want]
+        slug = _slug(want)
+        for q in self.quests.values():
+            if _slug(q.get("title", "")) == slug:
+                return q
+        words = set(re.findall(r"[a-z0-9]{3,}", want.lower()))
+        found = [q for q in self.quests.values() if words and words
+                 <= set(re.findall(r"[a-z0-9]{3,}", q.get("title", "").lower()))]
+        open_ = [q for q in found if q.get("status") != "done"]
+        return (open_ or found or [None])[0]
+
+    def quests_for_prompt(self) -> dict:
+        """The quest being worked on in full; every other open one in a line."""
+        cur = self.find_quest(self.current_quest) if self.current_quest else None
+        if cur is not None and cur.get("status") == "done":
+            cur = None
+        out: dict = {}
+        if cur is not None:
+            c = {"title": cur.get("title"), "next": cur.get("next") or "(no next step noted)"}
+            for k in ("where", "who", "why"):
+                if cur.get(k):
+                    c[k] = cur[k]
+            if cur.get("notes"):
+                c["notes"] = cur["notes"][-600:]
+            if cur.get("steps"):
+                c["steps_before"] = cur["steps"][-5:]
+            out["current"] = c
+        rest = sorted((q for q in self.quests.values()
+                       if q.get("status") != "done" and q is not cur),
+                      key=lambda q: q.get("priority", 5))
+        out["other_open"] = [
+            f"P{q.get('priority', 5)} {q.get('title')}"
+            + (f" - next: {q['next']}" if q.get("next") else " - no next step noted")
+            + (f" @ {q['where']}" if q.get("where") else "")
+            + (f" with {q['who']}" if q.get("who") else "")
+            for q in rest]
+        out["finished"] = sum(1 for q in self.quests.values() if q.get("status") == "done")
+        return out
 
     def _is_blocked(self, q: dict) -> bool:
         for dep in q.get("depends_on", []):
@@ -321,8 +397,9 @@ class KnowledgeBase:
         def brief(q: dict) -> dict:
             b = {"id": q["id"], "title": q.get("title"), "priority": q.get("priority", 5),
                  "status": q.get("status", "active")}
-            if q.get("npc"):
-                b["npc"] = q["npc"]
+            for k in ("npc", "next", "where", "who", "steps"):
+                if q.get(k):
+                    b[k] = q[k]
             dep = q.get("depends_on") or []
             if dep:
                 b["depends_on"] = dep
@@ -388,16 +465,8 @@ class KnowledgeBase:
         """REMOVE a quest entirely (for the LLM to consolidate duplicates or
         discard an obsolete goal). Distinct from resolve (which means completed).
         Accepts id or fuzzy title; returns True if one was removed."""
-        if not qid:
-            return False
-        key = None
-        if qid in self.quests:
-            key = qid
-        else:
-            for cid, cand in self.quests.items():
-                if _slug(cand.get("title", "")) == _slug(qid):
-                    key = cid
-                    break
+        q = self.find_quest(qid)
+        key = next((k for k, v in self.quests.items() if v is q), None) if q else None
         if key is not None:
             del self.quests[key]
             return True
@@ -524,42 +593,50 @@ class KnowledgeBase:
         note = (note or "").strip()
         if not note:
             return
-        low = note.lower().strip(' "*')
-        # Skip pure filler (greetings, closers, stock look descriptions).
-        if any(low.startswith(f) or low == f for f in self._FILLER):
-            return
         # Dedup against ALL recent notes (not just the last one) so repeated
         # lines from re-talking don't pile up.
         if note in rec["notes"][-20:]:
             return
-        rec["notes"].append(note)
+        rec["notes"].append(note[:300])
         rec["notes"] = rec["notes"][-20:]
+        rec["noted_turn"] = self.turn_counter
 
     def npc_notes_view(self, limit_npcs: int = 12, notes_each: int = 6) -> list:
-        """Compact per-NPC notes for the ALWAYS-ON context, so the stateless
-        agent actually SEES its accumulated notes (and can decide to consolidate
-        them) instead of relying on a recall tool it rarely calls. Most-recently-
-        noted NPCs first. Within each NPC we keep the most recent notes BUT also
-        pull forward any 'standout clue' notes (questions an NPC asked, or lines
-        naming a quest-relevant thing) so a key early clue like 'what didst thou
-        find in the chest?' doesn't scroll out of view - mirroring how a human
-        player would remember a pointed question."""
-        _clue = ("?", "chest", "key", "password", "report", "find", "bring",
-                 "deed", "must", "need", "hidden", "secret", "look for", "seek")
-        items = sorted(self.npcs.items(),
-                       key=lambda kv: -kv[1].get("times_talked", 0))
-        out = []
-        for name, rec in items[:limit_npcs]:
-            notes = rec.get("notes") or []
-            if not notes:
-                continue
-            recent = notes[-notes_each:]
-            # Pull forward earlier clue-bearing notes not already in 'recent'.
-            clues = [n for n in notes[:-notes_each]
-                     if any(w in n.lower() for w in _clue)]
-            shown = (clues[-3:] + recent) if clues else recent
-            out.append({"npc": name, "notes": shown, "total_notes": len(notes)})
+        """The agent's own notes on people, newest first (inspector panel)."""
+        items = [(n, r) for n, r in self.npcs.items() if r.get("notes")]
+        items.sort(key=lambda kv: -kv[1].get("noted_turn", 0))
+        return [{"npc": n, "notes": r["notes"][-notes_each:], "total_notes": len(r["notes"])}
+                for n, r in items[:limit_npcs]]
+
+    def unasked(self, name: str) -> list:
+        rec = self.npcs.get(name) or {}
+        asked = {str(t).strip().lower() for t in rec.get("topics_asked", [])}
+        return [t for t in rec.get("topics_offered", [])
+                if str(t).strip().lower() not in asked and not self._is_reply(t)
+                and str(t).strip().lower() != "bye"]
+
+    def person_view(self, name: str) -> dict:
+        """What you know of someone, in a few lines."""
+        rec = self.npcs.get(name) or {}
+        out: dict = {"name": name, "talked": rec.get("times_talked", 0)}
+        if rec.get("notes"):
+            out["my_notes"] = rec["notes"][-5:]
+        if rec.get("times_talked"):
+            un = self.unasked(name)
+            if un:
+                out["not_asked"] = un[-15:]
         return out
+
+    def people_by_town(self) -> dict:
+        """Everyone spoken to, under the town they were last seen in."""
+        out: dict = {}
+        for n, r in sorted(self.npcs.items()):
+            if not r.get("times_talked") or n == n.lower() or n in self.party:
+                continue
+            pos = r.get("last_pos")
+            town = (self.town_at(pos[0], pos[1]) if pos else "") or "elsewhere"
+            out.setdefault(town, []).append(n)
+        return {t: ", ".join(v) for t, v in sorted(out.items())}
 
     def consolidate_notes(self, name: str, text: str) -> bool:
         """Replace an NPC's notes with a cleaned/merged version the LLM wrote,
@@ -684,11 +761,54 @@ class KnowledgeBase:
             out[n] = entry
         return out
 
-    # ----- journal -------------------------------------------------------
-    def add_journal(self, text: str) -> None:
-        if text and (not self.journal or self.journal[-1] != text):
-            self.journal.append(text)
-            self.journal = self.journal[-500:]
+    def _tidy_old_records(self, data: dict) -> None:
+        """Older memory files kept every line people said three times over: in
+        their transcript, as a "note", and in a journal. Keep the transcript;
+        notes are what the agent wrote itself. Things overheard go to whoever
+        said them, and things read to the topic they are kept under now."""
+        for name, rec in self.npcs.items():
+            said = {str(t.get("said", "")).replace("*", " ").strip()[:200]
+                    for t in rec.get("transcript", [])}
+            rec["notes"] = [n for n in rec.get("notes", [])
+                            if not (n.startswith('"') or n.strip()[:200] in said
+                                    or '"' in n)]
+            for fld in ("topics_offered", "topics_asked"):
+                if rec.get(fld):
+                    rec[fld] = [t for t in rec[fld] if not self._is_reply(t)]
+        for o in data.get("observations") or []:
+            kind, text = o.get("kind"), str(o.get("text") or "")
+            if kind == "heard" and ": " in text:
+                who, _, what = text.partition(": ")
+                self.note_overheard(who, what.strip('"'))
+            elif kind in ("read", "examined"):
+                self.note_read(text)
+
+    def note_overheard(self, who: str, said: str) -> bool:
+        """Something said aloud near you, kept with the person who said it."""
+        rec = self.npcs.get(who)
+        said = (said or "").strip().strip('"')
+        if rec is None or not said:
+            return False
+        heard = rec.setdefault("overheard", [])
+        if said in heard:
+            return False
+        heard.append(said[:200])
+        rec["overheard"] = heard[-8:]
+        return True
+
+    READ_TOPIC = "Things I have read or looked at"
+
+    def note_read(self, text: str, at: Optional[tuple] = None) -> None:
+        """Something read or seen up close, in one topic that recall searches."""
+        text = (text or "").strip()[:300]
+        rec = self.topics.setdefault(
+            _slug(self.READ_TOPIC), {"name": self.READ_TOPIC, "notes": [], "first_step": 0})
+        if not text or any(n.get("note", "").startswith(text) for n in rec["notes"]):
+            return
+        if at and at[0] is not None:
+            text += f" [near ({at[0]},{at[1]})]"
+        rec["last_step"] = self.turn_counter
+        rec["notes"] = rec["notes"][-99:] + [{"step": self.turn_counter, "note": text}]
 
     # ----- dialogue history (long window - story/clues live here) --------
     DIALOGUE_WINDOW = 30
@@ -946,7 +1066,9 @@ class KnowledgeBase:
             items = ", ".join(f"{k.strip()}" + (f" x{v}" if v > 1 else "")
                               for k, v in list(r.get("contents", {}).items())[:6])
             seen = "; ".join(f"{who} ({','.join(str(h) for h in hrs)}h)"
-                             for who, hrs in list(r.get("seen", {}).items())[:4])
+                             for who, hrs in [x for x in r.get("seen", {}).items()
+                                              if x[0] not in self.party
+                                              and x[0] != x[0].lower()][:5])
             out.append(
                 f"{r['id']}: "
                 + (f"\"{r['sign']}\" (its sign; looks like a {r['looks_like']})"
@@ -1022,7 +1144,7 @@ class KnowledgeBase:
     @staticmethod
     def _is_reply(text) -> bool:
         """A reply to a question, rather than a topic to ask about."""
-        return bool(re.match(r"(yes|no|[a-e]: .*)$", str(text).strip(), re.I))
+        return bool(re.match(r"(yes|no|o|\d+|[a-e]: .*)$", str(text).strip(), re.I))
 
     def record_npc_choice_taken(self, npc: str, topic: str) -> None:
         """Record that the agent asked this topic (a branch it explored). Marks
@@ -1061,6 +1183,7 @@ class KnowledgeBase:
         understanding over time (not a mechanical copy of game dialogue). Each
         note is timestamped by step so you can watch its thinking develop.
         Returns the topic key."""
+        step = self.turn_counter
         name = (name or "").strip()
         if not name:
             return ""
@@ -1098,13 +1221,91 @@ class KnowledgeBase:
                 "notes": rec.get("notes", [])[-20:]}
 
     def topics_view(self, limit: int = 16) -> list:
-        """Compact list of LLM-authored topics for the prompt: name + how many
-        notes it has recorded, most-recently-updated first."""
-        recs = sorted(self.topics.values(),
+        """The agent's own topics, newest first, each with its latest note."""
+        recs = sorted((r for r in self.topics.values() if r.get("name") != self.READ_TOPIC),
                       key=lambda r: -r.get("last_step", 0))
         out = []
         for r in recs[:limit]:
-            out.append({"topic": r.get("name"), "notes": len(r.get("notes", []))})
+            notes = r.get("notes") or []
+            last = notes[-1].get("note", "") if notes else ""
+            more = f" (+{len(notes) - 1} more)" if len(notes) > 1 else ""
+            out.append(f"{r.get('name')}: {last[:160]}{'...' if len(last) > 160 else ''}{more}")
+        return out
+
+    def recall(self, subject: str) -> dict:
+        """Everything in memory about a person, place, thing or subject: the
+        person's record, your notes, your quests, and who has spoken of it."""
+        want = str(subject or "").strip()
+        low = want.lower()
+        if not low:
+            return {"about": want, "known": False}
+        out: dict = {"about": want}
+        name = next((n for n in self.npcs if n.lower() == low), None)
+        if name is None:
+            name = next((n for n, r in self.npcs.items()
+                         if r.get("times_talked") and re.search(r"\b" + re.escape(low), n.lower())),
+                        None)
+        if name is not None:
+            rec = self.npcs[name]
+            who = self.person_view(name)
+            pos = rec.get("last_pos")
+            if pos:
+                town = self.town_at(pos[0], pos[1])
+                who["last_seen"] = f"({pos[0]},{pos[1]})" + (f" in {town}" if town else "")
+            if rec.get("overheard"):
+                who["overheard"] = rec["overheard"]
+            talk, asked = [], None
+            for t in rec.get("transcript", []):
+                if t.get("me"):
+                    asked = t["me"]
+                elif t.get("said"):
+                    line = (f"[{asked}] " if asked else "") + t["said"].strip(" *")
+                    asked = None
+                    if line not in talk:
+                        talk.append(line)
+            if talk:
+                who["told_me"] = talk[-40:]
+            out["person"] = who
+        pat = re.compile(r"\b" + re.escape(low) + r"(?:s|'s)?\b", re.I)
+        notes = []
+        for r in self.topics.values():
+            hit = pat.search(r.get("name", ""))
+            for n in r.get("notes", []):
+                if hit or pat.search(n.get("note", "")):
+                    notes.append(f"{r.get('name')}: {n.get('note')}")
+        if notes:
+            out["my_notes"] = notes[-15:]
+        quests = [f"{q.get('title')} ({q.get('status')})" + (f" - next: {q['next']}" if q.get("next") else "")
+                  for q in self.quests.values()
+                  if pat.search(" ".join(str(q.get(k) or "") for k in
+                                         ("title", "notes", "next", "where", "who")))]
+        if quests:
+            out["quests"] = quests
+        said = []
+        for n, r in self.npcs.items():
+            if n == name:
+                continue
+            for t in r.get("transcript", []):
+                line = str(t.get("said") or "")
+                if pat.search(line):
+                    sents = [x for x in re.split(r"(?<=[.!?])\s+", line) if pat.search(x)]
+                    said.append(f"{n}: {' '.join(sents)[:240]}")
+            said += [f"my note on {n}: {x}" for x in r.get("notes", []) if pat.search(x)]
+        said = list(dict.fromkeys(said))
+        if said:
+            out["spoken_of_by_others"] = said[:25]
+            if len(said) > 25:
+                out["and_more"] = len(said) - 25
+        place = next((r for r in self.places.values() if r.get("name", "").lower() == low), None)
+        if place:
+            out["place"] = {k: place[k] for k in ("name", "kind", "tx", "ty", "note") if k in place}
+        homes = [f"{r['id']} ({r.get('looks_like', 'building')}) at "
+                 f"({(r['x0'] + r['x1']) // 2},{(r['y0'] + r['y1']) // 2})"
+                 for r in self.buildings.values()
+                 if pat.search(str(r.get("looks_like") or "") + " " + str(r.get("name") or ""))]
+        if homes:
+            out["buildings"] = homes[:6]
+        out["known"] = len(out) > 1
         return out
 
     def topics_pretty(self, limit: int = 20) -> str:
@@ -1328,33 +1529,53 @@ class KnowledgeBase:
             parts.append(f"  (+{n_moves} movement/exploration turns)")
         return "\n".join(parts) if len(parts) > 1 else ""
 
-    def action_view(self, limit: int = 300) -> list:
-        """Return the action log as formatted one-per-line strings with the game
-        turn and the quest being worked, so the agent has a clean temporal
-        record. Marks quest SWITCHES with a '>>> now working:' line so a change
-        of focus is visible in the timeline."""
-        out = []
-        last_quest = None
-        for e in self.action_history[-limit:]:
-            if isinstance(e, dict):
-                q = e.get("quest")
-                if q and q != last_quest:
-                    out.append(f">>> now working: {q}")
-                    last_quest = q
-                # Move/wander entries already carry their own full prose in
-                # .text; other entries get the "- you ..." prefix here.
-                if e.get("kind") in ("move", "wander"):
-                    out.append(e.get("text", ""))
-                else:
-                    # Prose, NOT a "[T###] ..." line: that machine-y format was
-                    # bait the model echoed back as its own output (regurgitating
-                    # the log instead of acting). Natural past-tense narrative
-                    # reads as memory, not as an output schema to mimic.
-                    _why = f' (aiming to {e["reason"]})' if e.get("reason") else ""
-                    out.append(f"- you {e.get('text','')}{_why}")
-            else:  # legacy plain-string entries
-                out.append(str(e))
-        return out
+    def action_view(self, limit: int = 30) -> list:
+        """The last things you did, one line each. A run of walking, or of
+        topics asked, is one line however many turns it took."""
+        out: list = []
+        quest = None
+        run: dict = {}
+
+        def flush():
+            if run.get("walk"):
+                w, n = run["walk"], run["n"]
+                legs = f" in {n} legs" if n > 1 else ""
+                via = [x for x in dict.fromkeys(w[:-1]) if not x.startswith("(") and x != w[-1]]
+                out.append(f"- walked to {w[-1]}{legs}"
+                           + (f", by way of {', '.join(via[-3:])}" if via else "")
+                           + ("" if run["moved"] else " - but did not get anywhere"))
+            elif run.get("asked"):
+                out.append("- asked/answered: " + "; ".join(run["asked"]))
+            run.clear()
+
+        for e in self.action_history[-limit * 12:]:
+            if not isinstance(e, dict):
+                continue
+            text = str(e.get("text") or "")
+            if e.get("kind") in ("move", "wander"):
+                if not run.get("walk"):
+                    flush()
+                    run.update(walk=[], n=0, moved=False)
+                run["walk"].append(str(e.get("target") or "?"))
+                run["n"] += e.get("count", 1)
+                run["moved"] = run["moved"] or bool(e.get("progressed"))
+                continue
+            if text.startswith("answered: "):
+                if not run.get("asked"):
+                    flush()
+                    run["asked"] = []
+                run["asked"].append(text[10:].strip('"'))
+                continue
+            if "(got hungrier)" in text or text.startswith(("waited", "looked around")):
+                continue
+            flush()
+            q = e.get("quest")
+            if q and q != quest:
+                out.append(f">>> working on: {q}")
+                quest = q
+            out.append(f"- {text}" + (f" (why: {e['reason']})" if e.get("reason") else ""))
+        flush()
+        return out[-limit:]
 
     def set_current_quest(self, title: str) -> None:
         """The agent declares which quest it is currently working on (via the
@@ -1504,38 +1725,10 @@ class KnowledgeBase:
         "parrot", "bird", "cage",
     )
 
-    def note_observation(self, text: str, kind: str = "seen", step: int = 0) -> bool:
-        """Log a notable observation (something seen or overheard), deduped so
-        repeated sightings of the same thing don't flood memory. Returns True if
-        a new observation was actually recorded."""
-        text = (text or "").strip()
-        if not text:
-            return False
-        # Dedup against anything recorded recently (last 40) regardless of step.
-        recent = {o.get("text") for o in self.observations[-40:]}
-        if text in recent:
-            return False
-        self.observations.append({"step": int(step), "kind": kind, "text": text[:200]})
-        self.observations = self.observations[-300:]
-        return True
-
     def is_notable_object(self, name: str) -> bool:
         low = (name or "").lower()
         return any(w in low for w in self._NOTABLE_SEEN)
 
-    def observations_view(self, limit: int = 12) -> list:
-        """Recent notable observations (newest last) for the prompt."""
-        return [f"{o.get('kind','')}: {o.get('text','')}"
-                for o in self.observations[-limit:]]
-
-    def observations_pretty(self, limit: int = 20) -> str:
-        if not self.observations:
-            return "(nothing notable logged yet)"
-        return "\n".join(f"  @{o.get('step',0)} [{o.get('kind','')}] {o.get('text','')}"
-                         for o in self.observations[-limit:])
-
-    # ----- episodic summary + context budget -----------------------------
-    # ----- tool-call stats (turn accounting / health) --------------------
     def reset_tool_stats(self) -> None:
         """Zero the tool-call counters for a NEW run. Durable memory (quests,
         notes, places, summary) is kept; only the per-run health metrics
@@ -1664,6 +1857,27 @@ class KnowledgeBase:
             return
         self.episodic_summary = text[:self.PLOT_SUMMARY_MAX]
         self.plot_summary_turn = self.turn_counter
+        self.summary_news = []
+
+    def summary_due(self) -> str:
+        """Why the plot summary needs rewriting now, or '' if it doesn't."""
+        age = (self.turn_counter - self.plot_summary_turn
+               if isinstance(self.plot_summary_turn, int) else None)
+        news = list(dict.fromkeys(self.summary_news))[-4:]
+        if not news and age is not None and age < 200:
+            return ""
+        return ("story_so_far was written " + (f"{age} turns ago" if age is not None else "long ago")
+                + (". Since then " + "; ".join(news) if news else "")
+                + ". Send a new \"plot_summary\" with your next action.")
+
+    def arrive_in(self, tx: int, ty: int) -> str:
+        """Note coming to another town. Returns its name on arrival, else ''."""
+        town = self.town_at(tx, ty)
+        was, self.last_town = getattr(self, "last_town", None), town or getattr(self, "last_town", None)
+        if town and was and town != was:
+            self.summary_news.append(f"you came to {town}")
+            return town
+        return ""
 
     # Phrases whose presence makes an old dialogue line worth preserving as gist
     # when it scrolls out of the raw window (clues/tasks), vs. dropping chit-chat.
@@ -1691,9 +1905,8 @@ class KnowledgeBase:
             who = e.get("npc") if "npc" in e else "you"
             if any(k in low for k in self._KEEP_GIST) and len(said) > 15:
                 kept.append(f"{who}: {said[:100]}")
-        if kept:
-            # Cap how much we add at once so a big fold doesn't bloat the summary.
-            self.append_summary(" | ".join(kept[-12:]))
+        # (Not folded into the plot summary any more: that is the agent's own
+        # text, and every line is in the speaker's record, where recall finds it.)
         n = len(old)
         self.dialogue_history = self.dialogue_history[-keep_recent:] if keep_recent > 0 else []
         return n
@@ -1759,6 +1972,94 @@ class KnowledgeBase:
             rec["kind"] = kind
         if note:
             rec["note"] = note[:120]
+
+    TOWN_REACH = 190        # tiles from a town's middle that still count as it
+
+    def town_at(self, tx, ty) -> str:
+        """The town marked nearest to a tile, if it is within reach of one."""
+        best, name = self.TOWN_REACH + 1, ""
+        for r in self.places.values():
+            if r.get("kind") == "town":
+                d = max(abs(r["tx"] - tx), abs(r["ty"] - ty))
+                if d < best:
+                    best, name = d, r["name"]
+        return name
+
+    def places_for_prompt(self, tx: int, ty: int, limit: int = 12) -> list:
+        """Towns, then the named spots nearest you. Furniture and "where I
+        opened X" marks are still there for goto and recall, just not listed."""
+        def line(r):
+            dx, dy = r["tx"] - tx, r["ty"] - ty
+            way = ("N" if dy < -1 else "S" if dy > 1 else "") + ("E" if dx > 1 else "W" if dx < -1 else "")
+            return (max(abs(dx), abs(dy)),
+                    f"{r['name']} ({r['tx']},{r['ty']}) {max(abs(dx), abs(dy))} {way or 'here'}"
+                    + (f" - {r['note']}" if r.get("note") else ""))
+        towns = [line(r) for r in self.places.values() if r.get("kind") == "town"]
+        spots = [line(r) for r in self.places.values()
+                 if r.get("kind") in ("marked", "building", "shop", "landmark")
+                 and not str(r.get("name", "")).startswith("where I ")]
+        return ([f"town: {t}" for _, t in sorted(towns)]
+                + [t for d, t in sorted(spots)[:limit] if d <= 400])
+
+    # ----- the trail: ways walked ----------------------------------------
+    def record_trail(self, a, b) -> None:
+        """You walked from tile a to tile b in one go."""
+        if a == b or max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 110:
+            return
+        i, j = self._trail_node(a), self._trail_node(b)
+        e = [min(i, j), max(i, j)]
+        if i != j and e not in self.trail["edges"]:
+            self.trail["edges"].append(e)
+
+    def _trail_node(self, t) -> int:
+        nodes = self.trail["nodes"]
+        for k, n in enumerate(nodes):
+            if max(abs(n[0] - t[0]), abs(n[1] - t[1])) <= 3:
+                return k
+        nodes.append([int(t[0]), int(t[1])])
+        return len(nodes) - 1
+
+    def find_route(self, a, b, reach: int = 45) -> list:
+        """Points to walk through from a to b along ways walked before, or []
+        if they do not join up. The ends may be a short way off the trail."""
+        import heapq
+        nodes = self.trail["nodes"]
+
+        def d(p, q):
+            return max(abs(p[0] - q[0]), abs(p[1] - q[1]))
+        near: dict = {}
+        for i, j in self.trail["edges"]:
+            near.setdefault(i, set()).add(j)
+            near.setdefault(j, set()).add(i)
+        for i in range(len(nodes)):      # ways that cross or run side by side
+            for j in range(i):
+                if d(nodes[i], nodes[j]) <= 8:
+                    near.setdefault(i, set()).add(j)
+                    near.setdefault(j, set()).add(i)
+        # Off the trail counts double: that ground is not known to be open.
+        heap = [(2 * d(a, n), k, None) for k, n in enumerate(nodes) if d(a, n) <= reach]
+        heapq.heapify(heap)
+        came: dict = {}
+        best, end = None, None
+        while heap:
+            cost, k, frm = heapq.heappop(heap)
+            if k in came:
+                continue
+            came[k] = frm
+            if d(nodes[k], b) <= reach:
+                total = cost + 2 * d(nodes[k], b)
+                if best is None or total < best:
+                    best, end = total, k
+            if best is not None and cost >= best:
+                break
+            for m in near.get(k, ()):
+                if m not in came:
+                    heapq.heappush(heap, (cost + d(nodes[k], nodes[m]), m, k))
+        path = []
+        while end is not None:
+            path.append(list(nodes[end]))
+            end = came[end]
+        return path[::-1]
 
     def place_rec(self, name: str):
         rec = self.places.get(_slug(name))
@@ -1956,17 +2257,3 @@ class KnowledgeBase:
         "password", "key", "search", "look for", "deliver", "rescue", "retrieve",
         "speak to", "talk to", "ask ", "tell ", "return to", "report",
     )
-
-    def auto_note_from_dialogue(self, npc: str, said: str) -> Optional[str]:
-        """Passively capture what an NPC said as an NPC NOTE (deduped/filtered).
-        We deliberately do NOT auto-create quests here anymore: the generic
-        'Follow up on what X said' stubs flooded the quest log with noise and
-        weren't strategic. Real quests should come from the LLM's own reasoning
-        via the add_quest meta-tool. Returns None (kept for call compatibility)."""
-        if not npc or npc == "?" or not said:
-            return None
-        clean = said.replace("*", " ").strip()
-        if not clean:
-            return None
-        self.note_npc(npc, clean[:200])
-        return None

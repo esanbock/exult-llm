@@ -352,6 +352,7 @@ tools/llm_agent/agent_memory.json
 tools/llm_agent/.env
 tools/llm_agent/*.secret
 tools/llm_agent/twitch.env
+tools/llm_agent/inspector.env
 tools/llm_agent/agent_answer.txt
 tools/llm_agent/obs_answer.txt
 tools/llm_agent/ask_queue.txt

@@ -181,57 +181,34 @@ closes, making the reply unparseable and discarded.
   {"action": {"type": "talk", "name": "Iolo"}, "reason": "greet him"}
   {"action": {"type": "answer", "index": 0}, "reason": "ask his name"}
 
-You MAY also add an optional "new_quest" field in the SAME reply to record a
-goal without spending your action - it does not use up your turn:
-  {"action": {"type": "answer", "index": 3},
-   "new_quest": {"title": "Ask Mayor Finnigan about the murder",
-                 "priority": 2, "notes": "Iolo suggested talking to Finnigan",
-                 "depends_on": ["investigate_the_trinsic_murder"]},
-   "reason": "Iolo says Finnigan may know more"}
-"new_quest" can be one quest object or a list. Break a big goal into smaller
-sub-quests (use depends_on with the parent quest's id, which is its title
-lower-cased with underscores). To mark a goal finished, add "resolve_quest":
-"<quest id or title>". To REMOVE a redundant, duplicate, or obsolete quest that
-you did NOT actually complete, add "drop_quest": "<title or id>" (or a list) -
-this is how you CONSOLIDATE and clean up your log.
-
-[[tip]]YOU OWN AND CURATE YOUR QUEST LOG. Whenever you ADD or COMPLETE a quest, briefly
-RE-EVALUATE the WHOLE list (it's all in "quests"): merge or drop_quest any
-duplicates/near-duplicates, drop goals that no longer make sense, and re-set
-priorities so the most important open quest is P1. Keep the list lean and
-accurate - a tidy quest log is your plan; a cluttered one wastes your focus.
-
-[[/tip]]DECLARE YOUR FOCUS: add "set_current_quest": "<quest title>" whenever you START
-or SWITCH the quest you are actively working on. This is shown back to you as
-"current_quest" and tagged onto your action_log so you can SEE, over time,
-whether the quest you're on is actually making progress or looping.[[tip]] If your
-action_log shows many turns on the same current_quest with no result, SWITCH to
-a different quest.[[/tip]]
-
-You may ALSO add an optional "topic" field in the same reply to build your own
-understanding of recurring subjects (people, groups, places, mysteries) as you
-reason - this is YOUR notebook of insights, and it does not use your turn:
-  {"action": {"type": "answer", "index": 2},
-   "topic": {"name": "The Fellowship",
-             "note": "A popular group; several murder victims had joined it - suspicious"},
-   "reason": "ask about the Fellowship"}
-"topic" can be one object or a list, each {name, note}.[[tip]] Add or update a topic
-whenever you form a theory or learn something meaningful about a subject; add a
-NEW note to the same topic name as your understanding evolves, so your thinking
-accumulates over time.[[/tip]] Use "recall" with a topic name to review all your notes.
-
-You should also MAINTAIN A RUNNING PLOT SUMMARY: include an optional
-"plot_summary" field (<=1000 chars) in your reply to record the overall story so
-far - who and what matter, key clues, and your current objective. Do NOT put
-where you are standing right now, or that you are stuck, in it: that goes stale
-within a few turns and then misleads you. It replaces
-the previous summary and is ALWAYS kept in your context as "story_so_far", so
-update it whenever something important happens (you'll also be reminded
-periodically). For finer detail you have the recall/quests tools.
-  {"action": {"type": "wait"}, "plot_summary": "Trinsic: blacksmith Christopher
-   murdered; a man+wingless gargoyle fled to the dock. I have his chest key.
-   Need: report to Mayor Finnigan for the gate password to leave.",
-   "reason": "record progress"}
+YOUR MEMORY: you remember nothing from one turn to the next except what is in
+the STATE. These optional fields go beside "action" in the same reply, cost no
+turn, and change what you will be shown from then on:
+  "quest": {"title": "...", "next": "...", "where": "...", "who": "...",
+            "why": "...", "notes": "...", "priority": 1-9, "done": true}
+        Record a goal, or change the one with that title (give only what
+        changes). "next" = the next concrete step; "where"/"who" = the place and
+        person for that step; "why" = what makes you think so. A new "next"
+        replaces the old one, which moves to "steps_before". "notes" are added
+        to the notes there are. "done": true finishes the quest.
+  "current_quest": "<title>"   the quest you are working on now. It is shown to
+        you in full, the others in one line each.
+  "drop_quest": "<title>"      remove a duplicate or a goal that is void.
+  "person": {"name": "...", "note": "..."}   your note on someone. What people
+        say is kept word for word for you (see "recall"), so note what you
+        make of it, not the words.
+  "topic": {"name": "...", "note": "..."}    the same for a place, a group, a
+        thing or a mystery.
+  "plot_summary": "..."        the story so far in your own words (<=1000
+        characters): who and what matter, what you know, what you are after.
+        Replaces the last one. Not where you are standing: that goes stale.
+Each takes one object or a list of them. Example:
+  {"action": {"type": "answer", "text": "bye"},
+   "quest": {"title": "Find the missing ring", "next": "Ask the innkeeper who
+             slept upstairs", "where": "the inn", "who": "the innkeeper",
+             "why": "the maid heard steps at night"},
+   "person": {"name": "Anna", "note": "sure it was a guest"},
+   "reason": "she has told me all she knows"}
 
 # GAME MECHANICS: CONVERSATIONS (how talking actually works - read this)
 Talking to an NPC is a MODAL, SYNCHRONOUS state - like a menu that takes over.
@@ -373,8 +350,6 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
                                 these - they can be hints or reactions.[[/tip]]
   answers (list[string])      - the reply choices you may pick (only when
                                 conversation_active is true)
-  already_asked_this_npc (list) - topics you have ALREADY asked this character in
-                                the past[[tip]] (don't waste turns re-asking these)[[/tip]].
   not_yet_asked_this_npc (list) - topics this character can discuss that you have
                                 NOT asked yet.[[tip]] Prefer these - ask the important
                                 unasked topics (e.g. "key", "password") before
@@ -408,36 +383,21 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
                                 the gate OUT of town.
   doors (list)                - nearby doors: {name, dx, dy, closed}
 
-# YOUR JOURNAL (you maintain this - it persists across turns)
-  quests: {open[] (priority-sorted, 1=highest), recently_resolved[], resolved,
-      unresolved}.[[tip]] Your plan - choose which to work on; RESOLVE the moment a goal
-      is truly done.[[/tip]] Each: {id, title, priority, status, npc, depends_on[],
-      prereqs_unmet[]}. depends_on/prereqs_unmet are ordering INFO, not a block.
-      A quest with "npc" is pursued by going to/talking to that NPC.
-  npc_notes: your always-shown notes per NPC (their leads/wants).[[tip]] REVIEW before
-      (re)talking someone.[[/tip]] If long, CONSOLIDATE via
-      "consolidate_notes":{"npc":"<name>","notes":"<merged>"}. "recall" gives an
-      NPC's full transcript + a "dialogue_tree" (conversations are a TREE:
-      each node has reached_by_asking / open_here / already_asked_here; to ask a
-      subtopic, first ask its parent).
-  known_places: your MENTAL MAP (landmarks, buildings, containers, NPCs you met),
-      nearest first, each {name, kind, dx, dy}. "goto" any BY NAME to return.
-  known_topics: your notebook of subjects (each {topic, notes}); authored via the
-      "topic" field. "recall" a topic to re-read your notes on it.
-  recent_dialogue: transcript of the last exchanges ({"npc","said"} / {"me"}).
-  action_log: YOUR TEMPORAL MEMORY - recent actions, one per line as
-      "[T<turn>] <action> -> <outcome>  (I intended: \"<reason>\")", repeats
-      collapsed like "[T88-T130] move toward X x22 (NO progress)".[[tip]] If the same
-      action/reason repeats with no result, you are LOOPING - do something else.[[/tip]]
-      CRITICAL: "(I intended: ...)" is only what you CLAIMED, NOT proof it
-      happened. Only the "-> outcome" (and your inventory) is real - never treat
-      a past intention as a done fact.
-  current_quest: the quest you set via set_current_quest[[tip]]; if it stalls, switch[[/tip]].
-  already_searched_empty (list): bodies/containers already searched empty[[tip]] - skip[[/tip]].
-  story_so_far: your running plot summary (via "plot_summary") - big picture,
-      key clues, current objective. Keep it accurate.
-  operator_hints: standing guidance from your operator (newest last) - honor them.
-  observed: notable things SEEN/OVERHEARD (deduped), e.g. "seen: chest at (x,y)".
+# YOUR MEMORY, AS SHOWN TO YOU (see also the fields under PROTOCOL)
+  quests: {current: the quest you are on, in full; other_open: one line for each
+      other quest, P1 = highest; finished: how many are done}.
+  story_so_far: your plot summary. story_so_far_update_due: why it needs
+      rewriting now; send a new "plot_summary" with your next action.
+  topics: your topics, newest first, each with its latest note.
+  people_here: people in view that you have talked to: your notes on them, and
+      the topics they offered that you have not asked about.
+  people_met: everyone you have talked to, by the town they were last seen in.
+  places: towns, then named spots near you: name (tx,ty) distance direction.
+      "goto" any of them by name. "mark" adds one.
+  recent_dialogue: the last things said. Older talk: "recall".
+  action_log: what you did last, oldest first. "(why: ...)" is what you meant
+      to do; only what comes after "->" is known to have happened.
+  already_searched_empty: containers and bodies you found empty.
 
 # TOOLS (the complete list of things you can do - nothing else is possible)
   move    - Walk using GAME TILES (never screen coords). params: EITHER
@@ -462,17 +422,9 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             or known place. If the exact spot can't be reached (walls), goto
             still walks you as far toward it as it can (result "partial":true) -
             so repeating goto to a far target makes steady progress; you do NOT
-            need a clear line.
+            need a clear line. A place too far to walk to in one go is reached
+            along ways you have walked before, if they lead there.
   stop    - Stop walking. params: none.
-  map     - Index a PLACE in your own gazetteer so you can return to it later.
-            params: {"name":"<place>", "x":<tx>, "y":<ty>} (x,y default to your
-            CURRENT tile if omitted). Like a human noting "the stables are here"
-            - map any spot you may want to revisit (shops, quest sites, your
-            home base, a locked door to come back to). Afterwards you can
-            'goto {"name":"<place>"}' or 'recall {"name":"<place>"}' it.
-  recall  - Look something up from memory. params: {"name":"<X>"}. If X is a
-            place you mapped, returns its {tx,ty}; otherwise returns notes on
-            that NPC/topic. Use before travel to get a place's coordinates.
   talk    - START a conversation with a nearby NPC. params: {"name":"<NPC>"}.
             The only way to begin dialog. Prefer to be CLOSE first. NPC must be
             AWAKE (sleeping ones need wait_until morning).[[tip]] Party = nothing new.[[/tip]]
@@ -518,8 +470,6 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   inventory - Report YOUR worn/carried items AND a "party" list of what each
             companion wears, wields and carries (so you can balance food/gear across the party).
             params: none. (Your own worn/carrying is also shown each turn.)
-  annotate - Synonym for "map" (above): index the current spot (or given
-            {tx,ty}) under a {"label"/"name"} so you can "goto"/"recall" it.
   equip   - Wear/wield an item (auto-placed in its slot). params: {"name":"<item>"}.
   unequip - Take a worn item off, back into your pack. params: {"name":"<item>"}.
   drop    - Put a carried/worn item down at your feet, or on a spot in reach.
@@ -548,12 +498,15 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
             height, with a legend and how to read it. params: none. Shown next
             turn as "local_map". Use it when you can't work out how to get
             somewhere nearby (walls, a narrow walkway, a way around).
-  recall  - Retrieve your full saved knowledge about a CHARACTER or TOPIC.
-            params: {"name":"<character or topic>"} (fuzzy). Person = transcript
-            + asked/unasked topics; topic = every line said about it + who said
-            it. Shown next turn as "recalled".[[tip]] Use before (re)talking someone.[[/tip]]
-  quests  - Review your full quest log (notes/prereqs). params: none, or
-            {"finished": true} to review COMPLETED quests. Shown as "quest_detail".
+  mark    - Name the spot you are on (or {"tx","ty"}) so that you can goto it
+            later. params: {"name":"<name>"}; "kind":"town" for the middle of a
+            town or village; optional "note".
+  recall  - Search your whole memory for a person, place, thing or subject.
+            params: {"name":"<a word or two>"}. Shown next turn as "recalled":
+            all that person told you, your notes, your quests, and what anyone
+            else has ever said about it.
+  quests  - See every quest with all its notes. params: none, or
+            {"finished": true} for the completed ones. Shown as "quest_detail".
   answer  - Reply during a conversation. params: {"index":<int>} (into "answers")
             or {"text":"..."}. Only when conversation_active.
             *** When answer choices are shown (conversation_active / the
@@ -588,43 +541,6 @@ TIME: the game clock advances; NPCs follow schedules (sleeping at night, working
   wait_until - Pass time until a target hour (0-23), e.g. wait for morning so
             sleeping NPCs wake. params: {"hour": 7} (default 7 = morning).[[tip]] Use
             this when the people you need are "sleeping" and it is night.[[/tip]]
-
-# JOURNAL TOOLS (manage your own quest log & notes - do NOT affect the game)
-[[tip]]#
-# QUEST vs SUB-TASK - organise your goals into TWO levels (this keeps your log
-# readable and stops it filling with dozens of tiny near-duplicate entries):
-#   * A QUEST is a BIG objective - a whole storyline or mission, e.g.
-#     "Solve the Trinsic murder", "Reach Britain", "Clear the dungeon". You
-#     should have only a FEW open quests at once (roughly 1-5).
-#   * A SUB-TASK is a concrete STEP toward a quest, e.g. "search the body",
-#     "read the sign", "ask Petre about the murder", "find the key". Record a
-#     sub-task as a quest whose depends_on = ["<parent quest id>"], so it nests
-#     UNDER its quest instead of becoming another top-level goal.
-# Before adding a quest, check the open list: if your new goal is a STEP toward
-# an existing quest, add it as a sub-task of that quest (or just DO it) - do NOT
-# create a second top-level quest for the same objective. Reserve add_quest
-# top-level entries for genuinely NEW big objectives.
-[[/tip]]  add_quest    - Record a goal. params: {"title": "...", "priority": 1-9
-                 (1=highest), "notes": "...", "depends_on": ["<parent quest
-                 id>", ...]}. For a SUB-TASK, set depends_on to the parent
-                 quest's id (its title lower-cased with underscores). For a new
-                 big QUEST, omit depends_on.[[tip]] Don't log every micro-intention as
-                 its own top-level quest - nest steps under their quest.[[/tip]]
-  update_quest - Change a quest. params: {"id": "<quest id>", "status":
-                 "active|blocked|done", "priority": n, "notes": "...",
-                 "depends_on": [...]}. Mark a quest/sub-task "done" when you
-                 complete it, and add notes as you learn more about it.
-  note_npc     - Save a note about an NPC. params: {"name": "...", "note": "..."}.
-                 Record leads, what they want, or what they told you.
-  add_topic    - Record a TOPIC/subject you're tracking across the game (a
-                 place, person, mystery, or clue), with a note. params:
-                 {"topic": "...", "note": "..."}. Use this to build your
-                 evolving understanding of a subject (e.g. topic "the murder"
-                 with notes as you learn more). Topics persist and group related
-                 clues, unlike per-NPC notes.
-  (These journal tools do not advance the game.[[tip]] Prefer capturing a quest the
-   moment you decide on a goal - a well-kept quest log is how you stay strategic
-   across many turns.[[/tip]] After using one, take a game action the same or next turn.)
 
 [[tip]]# HOW TO DECIDE (policy)
   1. If conversation_active -> "answer". Ask EVERY topic in
@@ -815,6 +731,74 @@ def _plain_result(result):
             if isinstance(result.get(k), str):
                 result[k] = _ENGINE_ADVICE.sub("", result[k])
     return result
+
+
+# What can be done while somebody is talking to you.
+_TALK_TOOLS = {"answer", "set_number", "continue", "recall", "quests"}
+# State fields that mean something only then; and those that always do.
+_TALK_FIELDS = {"conversation_in_progress", "conversation_active", "number_prompt",
+                "npc_text", "answers", "not_yet_asked_this_npc"}
+_BOTH_FIELDS = {"alert", "player", "time_of_day", "party"}
+
+
+def _entries(body: str) -> list:
+    """Split a section into its entries: a line indented by two spaces starts one."""
+    return re.split(r"\n(?=  \S)", body)
+
+
+def prompt_for_state(state) -> str:
+    """The fixed instructions, less the tools and fields that can't apply now:
+    in a talk only the talking ones, and out of one those for the world."""
+    prompt = get_effective_system_prompt()
+    if not isinstance(state, dict):
+        return prompt
+    talk = bool(state.get("conversation_in_progress"))
+    carrying = " ".join(str(c if isinstance(c, str) else (c or {}).get("name", ""))
+                        for c in (state.get("player") or {}).get("carrying") or []).lower()
+    things = " ".join(str(o.get("name")) for o in
+                      (state.get("objects") or []) + (state.get("doors") or [])).lower()
+    skip = {"combat_pause", "feed", "set_number", "answer", "continue"}
+    if not (state.get("in_combat")
+            or any(n.get("hostile") for n in state.get("nearby") or [])):
+        skip.add("set_combat_mode")
+    if "key" not in carrying and "locked" not in things:
+        skip.add("unlock")
+    if not state.get("gump_open"):
+        skip.add("close")
+    if "bandage" not in carrying:
+        skip.add("heal")
+    out = []
+    for part in re.split(r"(?m)^(?=# )", prompt):
+        if part.startswith("# TOOLS"):
+            kept = []
+            for e in _entries(part):
+                m = re.match(r"  (\w+)\s+- ", e)
+                if m and ((m.group(1) not in _TALK_TOOLS) if talk else (m.group(1) in skip)):
+                    continue
+                kept.append(e)
+            part = "\n".join(kept).rstrip() + "\n\n"
+            part = part.replace("(the complete list of things you can do - nothing else is possible)",
+                                "(everything you can do right now)")
+        elif part.startswith("# STATE SCHEMA"):
+            kept = []
+            for e in _entries(part):
+                m = re.match(r"  (\w+)\b", e)
+                f = m.group(1) if m else ""
+                if f and f not in _BOTH_FIELDS and (f in _TALK_FIELDS) != talk:
+                    continue
+                kept.append(e)
+            part = "\n".join(kept).rstrip() + "\n\n"
+        elif part.startswith("# GAME MECHANICS: THE WORLD") and talk:
+            continue
+        elif part.startswith("# GAME MECHANICS: CONVERSATIONS") and not talk:
+            continue
+        out.append(part)
+    prompt = "".join(out)
+    if talk:
+        i, j = prompt.find("INTERACTION RULES"), prompt.find("# PROTOCOL")
+        if 0 <= i < j:
+            prompt = prompt[:i] + prompt[j:]
+    return prompt
 
 
 def get_effective_system_prompt() -> str:
@@ -1265,12 +1249,12 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
                 session["last_look"] = ("You were shown another place, far from here. In it, "
                                         "counted in tiles from its middle: " + late["text"])
                 if kb is not None:
-                    kb.note_observation(f'saw a far-off place: {late["text"][:160]}', kind="read")
+                    kb.note_read(f'saw a far-off place: {late["text"]}')
                 print(f"[view] {late['text']}")
             else:
                 session["last_look"] = f'The {late.get("target")} reads: "{late["text"]}"'
                 if kb is not None:
-                    kb.note_observation(f'read {late.get("target")}: "{late["text"][:160]}"', kind="read")
+                    kb.note_read(f'{late.get("target")} reads: "{late["text"]}"', (px, py))
                 print(f"[read] {late.get('target')}: {late['text']!r} (after an interruption)")
     elif session is not None:
         session["late_read_seen"] = 0
@@ -1712,35 +1696,16 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             for d in doors[:6]
         ]
     if kb is not None:
-        # FULL quest log always in context (with notes + prereqs), not just
-        # titles: it's the stateless agent's to-do list / plan and drives every
-        # decision - it shouldn't have to remember to call the quests tool to
-        # see its own plan. Bounded (top open quests + notes) and we have ample
-        # context headroom. NPC/topic transcripts stay on-demand via recall.
-        view["quests"] = kb.quest_view(max_open=(10 if lvl >= 2 else 18))
-        # Names of NPCs already met (helps avoid re-greeting). Cap it under
-        # context pressure - a long playthrough meets many NPCs and this list
-        # can bloat the prompt.
-        # Only people actually SPOKEN to. This used to be every name ever
-        # seen, so Iolo (never talked to) was "already talked to".
-        _met = sorted(n for n, r in kb.npcs.items()
-                      if (r or {}).get("times_talked", 0) > 0)
-        view["already_talked_to"] = _met if lvl < 2 else _met[:12]
-        # Durable memory that is always kept regardless of context pressure:
-        # a rolling episodic summary of older events (clues/story compressed),
-        # and the operator's hint history so earlier steering isn't forgotten.
+        # The quest being worked on in full, the others in a line each: what is
+        # next, where and with whom is what decides a turn. "quests" shows all.
+        view["quests"] = kb.quests_for_prompt()
+        if not in_convo:
+            view["people_met"] = kb.people_by_town()
         if kb.episodic_summary:
             view["story_so_far"] = kb.episodic_summary
-            _pst = getattr(kb, "plot_summary_turn", None)
-            _age = (kb.turn_counter - _pst) if isinstance(_pst, int) else None
-            if _ADVICE and (_age is None or _age >= 25):
-                view["story_so_far_is_old"] = (
-                    ("You wrote story_so_far " + (f"{_age} turns ago" if _age is not None
-                                                 else "in an earlier session"))
-                    + ". Anything in it about WHERE you are right now, or being "
-                    "stuck somewhere, may no longer be true: your position, "
-                    "room_description and buildings_nearby are the truth. If it is "
-                    "out of date, send a corrected \"plot_summary\".")
+        _due = kb.summary_due()
+        if _due:            # upkeep of its own memory, not advice on playing
+            view["story_so_far_update_due"] = _due
         # People/places NPCs told you to go to that you haven't yet.
         _leads = kb.open_leads(5)
         if _leads and _ADVICE:
@@ -1754,28 +1719,13 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             rh = [h for h in rh if not str(h).startswith("RESUMING - ")]
         if rh:
             view["operator_hints"] = rh
-        # Notable things seen / overheard, deduped (persistent observation mem).
-        obs = kb.observations_view(8 if lvl >= 2 else 12)
-        if obs:
-            view["observed"] = obs
-        # Known places (mental map), nearest first, with direction from here.
-        places = kb.places_view(p.get("tx", 0), p.get("ty", 0), limit=place_n)
-        if places:
-            view["known_places"] = places
-        # Known TOPICS (cross-cutting world subjects like the Fellowship). A
-        # compact menu so the agent can pursue themes and "recall" them for
-        # detail. Fewer under context pressure.
-        topics = kb.topics_view(8 if lvl >= 2 else 16)
+        if not in_convo:
+            places = kb.places_for_prompt(p.get("tx", 0), p.get("ty", 0), limit=place_n)
+            if places:
+                view["places"] = places
+        topics = kb.topics_view(8 if lvl >= 2 else 14)
         if topics:
-            view["known_topics"] = topics
-        # NPC NOTES always in context (compact): the agent wasn't reviewing its
-        # notes via the recall tool, just accumulating them. Surface them so it
-        # SEES what it has learned about each person and can consolidate. Fewer
-        # under context pressure.
-        _nn = kb.npc_notes_view(limit_npcs=(8 if lvl >= 2 else 12),
-                                notes_each=(4 if lvl >= 2 else 6))
-        if _nn:
-            view["npc_notes"] = _nn
+            view["topics"] = topics
         # Spots already searched and empty - stated IMPERATIVELY so the agent
         # stops returning to the same looted body/container/bag.
         se = kb.searched_empty_view(10)
@@ -1795,51 +1745,37 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                 and not state.get("number_prompt")):
             _rec = kb.recall_npc(_cnpc)
             if _rec.get("known"):
-                if _rec.get("topics_asked"):
-                    view["already_asked_this_npc"] = _rec["topics_asked"]
                 _asked_l = {str(t).lower() for t in (_rec.get("topics_asked") or [])}
                 _un = [t for t in (_rec.get("topics_unasked") or [])
-                       if str(t).lower() not in _asked_l]
+                       if str(t).lower() not in _asked_l
+                       and str(t).lower() != "bye" and not kb._is_reply(t)]
+                _pn = (kb.npcs.get(_cnpc) or {}).get("notes")
+                if _pn:
+                    view["my_notes_on_them"] = _pn[-6:]
                 if _un:
                     view["not_yet_asked_this_npc"] = _un
-        # NPC notes: focus on those currently nearby. Fewer notes each under
-        # context pressure to keep the prompt within budget.
-        nearby_names = [n.get("name") for n in nearby[:near_n] if n.get("name")]
-        notes = kb.npc_view(nearby_names, note_limit=(2 if lvl >= 2 else 4))
-        if notes:
-            view["npc_notes"] = notes
+        if not in_convo:
+            _here = [kb.person_view(n["name"]) for n in nearby[:near_n]
+                     if n.get("name") and not n.get("in_party")
+                     and (kb.npcs.get(n["name"]) or {}).get("times_talked")
+                     and n["name"] != n["name"].lower()]
+            if _here:
+                view["people_here"] = _here
         # Growing window of recent CONVERSATION (story/clues live here) and a
         # short window of recent ACTIONS (to avoid repeating yourself). These
         # shrink under context pressure; what scrolls off is folded into
         # story_so_far by the driver's budget loop, so clues are not lost.
-        dh = kb.dialogue_view(dlg_n)
+        dh = kb.dialogue_view(dlg_n if in_convo else 8)
         if dh:
             view["recent_dialogue"] = dh
-        # Long temporal memory - the agent's main loop-perception tool. Default
-        # wide (600) since runs sit at ~55-60% context; shrink under squeeze so
-        # we stay safe if the prompt ever grows toward the limit.
-        _alog_n = 450 if lvl == 0 else (300 if lvl == 1 else 180)
-        # Operator override from the GUI 'Turn memory' box (if set). Still capped
-        # down under real context pressure (squeeze) so we never blow the limit.
+        # The last things done. It was 450 lines, half of the whole prompt, and
+        # nobody read past the last few; what matters for longer belongs in the
+        # quests and notes, and everything said is in recall.
         _ov = state.get("_turn_window_override")
-        if _ov:
-            _alog_n = _ov if lvl == 0 else min(_ov, _alog_n)
-        ah = kb.action_view(_alog_n)
-        # Factual digest of turns that have scrolled PAST the shown window, so
-        # continuity survives independent of whether the LLM kept its
-        # plot_summary current. Placed in the durable top-context (not at the
-        # bottom with the raw log). Deterministic - counts + notable events.
-        try:
-            _digest = kb.action_digest(_alog_n)
-            if _digest:
-                view["earlier_this_session"] = _digest
-        except Exception:
-            pass
+        ah = kb.action_view(_ov or (12 if in_convo else 30 if lvl < 2 else 15))
         # NOTE: action_log is intentionally added LAST (just before return) so it
         # is the final thing in the context - it is the continuously-appended
         # temporal memory and belongs at the bottom for readability + recency.
-        if kb.current_quest:
-            view["current_quest"] = kb.current_quest
         # ALWAYS-ON navigation summary: structured, text-first list of known
         # landmarks with tile, compass bearing, and distance from you, nearest
         # first. LLMs reason over this far better than an ASCII map, and having
@@ -1888,9 +1824,15 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
                         "take items, talk to someone, read a sign, go through a "
                         "door), or if you've already done that, treat this place "
                         "as DONE and 'goto' a DIFFERENT place by name.")
-                view["navigation"] = nav
+                if _ADVICE:
+                    view["navigation"] = nav
+                elif not in_convo:
+                    _town = kb.town_at(_pp_nav.get("tx", 0), _pp_nav.get("ty", 0))
+                    _in_at = ([_town] if _town else []) + [a for a in _at_now if a != _town]
+                    if _in_at:
+                        view["you_are_in_or_at"] = _in_at
             _bv = kb.buildings_view(_pp_nav.get("tx", 0), _pp_nav.get("ty", 0), 8)
-            if _bv:
+            if _bv and not in_convo:
                 view["buildings_nearby"] = _bv
         except Exception:
             pass
@@ -1958,7 +1900,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         # searching the world for clues or items. This is fair self-knowledge a
         # human player has, and it does NOT reveal any puzzle solution.
         try:
-            view["what_i_have_actually_done"] = kb.activity_scorecard()
+            if _ADVICE:
+                view["what_i_have_actually_done"] = kb.activity_scorecard()
             # ESCALATING NUDGE: if you've talked a lot but NEVER searched or
             # picked anything up, you are stuck in conversation-only mode. Many
             # quests need a PHYSICAL clue/item you must FIND. Push hard toward
@@ -2046,11 +1989,30 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             view["action_log"] = ah
     except NameError:
         pass
-    # Pretty-print (indent=2) so lists like action_log render ONE ITEM PER LINE
-    # and the whole state is human/LLM-readable, not a run-on blob. We have
-    # context headroom (typically ~30-40%), so the extra whitespace is worth the
-    # clarity - especially for the temporal action log.
-    return json.dumps(view, indent=2)
+    if in_convo:        # nothing to walk to or pick up while someone talks
+        for k in ("objects", "doors", "nearby", "already_searched_empty",
+                  "you_appear_to_be_in", "look_description", "room_description"):
+            view.pop(k, None)
+    return _render_view(view)
+
+
+def _render_view(view: dict) -> str:
+    """JSON with one field, or one item of a list, to a line. (Indenting every
+    level spent a quarter of the prompt on spaces.) Empty fields are left out."""
+    lines = []
+    for k, v in view.items():
+        if v is None or v == [] or v == {} or v == "":
+            continue
+        key = json.dumps(k)
+        if isinstance(v, list) and len(v) > 1:
+            lines.append(key + ": [\n  " + ",\n  ".join(
+                json.dumps(x, ensure_ascii=False) for x in v) + "]")
+        elif isinstance(v, dict) and k in ("quests", "recalled", "quest_detail", "people_met"):
+            lines.append(key + ": " + json.dumps(v, indent=1, ensure_ascii=False))
+        else:
+            lines.append(key + ": " + json.dumps(v, ensure_ascii=False))
+    return "{\n" + ",\n".join(lines) + "\n}"
+
 
 def format_dialog(state: dict) -> str:
     """Human-readable dialog/characters/objects panel for the thoughts window."""
@@ -2586,7 +2548,7 @@ def _hand_examine(session: dict, kb, ex: dict, step: int) -> None:
     # Only things that stay put - people and companions wander off.
     if objs_near:
         text += "; near it: " + ", ".join(objs_near[:5])
-    kb.note_observation(text, kind="examined", step=step)
+    kb.note_read(text)
 
 
 _LOCAL_MAP_LEGEND = {
@@ -2762,7 +2724,7 @@ def ensure_exult_running(args) -> subprocess.Popen | None:
 
 META_TOOLS = {"add_quest", "update_quest", "note_npc", "add_topic"}
 # Tools the driver answers itself (never sent to the game).
-_DRIVER_TOOLS = META_TOOLS | {"look", "map", "annotate", "local_map", "examine",
+_DRIVER_TOOLS = META_TOOLS | {"look", "map", "annotate", "mark", "local_map", "examine",
                               "recall", "quests", "screenshot"}
 
 
@@ -3007,6 +2969,18 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     if _pp0.get("tx") is not None:
         kb.record_visit(_pp0["tx"], _pp0["ty"],
                         region=str(state.get("map_num", "world")))
+        # The way just walked, if it was walked (not a moongate or a boat).
+        _at = (_pp0["tx"], _pp0["ty"])
+        _was = session.get("trail_at")
+        if (_was and session.get("last_action_type") in ("goto", "move", "explore")
+                and session.get("trail_map") == state.get("map_num", 0)):
+            kb.record_trail(_was, _at)
+        session["trail_at"], session["trail_map"] = _at, state.get("map_num", 0)
+        kb.party = {m.get("name") for m in state.get("party_members") or []}
+        if not state.get("conversation_in_progress"):
+            _arr = kb.arrive_in(*_at)
+            if _arr:
+                print(f"[{step:03d}] came to {_arr}")
         # Building directory: rescan every few turns or after moving on.
         _last = session.get("bscan_at")
         if (_last is None or step - session.get("bscan_step", -99) >= 4
@@ -3074,7 +3048,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # window may not implement set_notes.
             if hasattr(window, "set_notes"):
                 try:
-                    window.set_notes(kb.npc_notes_view(limit_npcs=20, notes_each=8))
+                    window.set_notes(kb.npc_notes_view(limit_npcs=30, notes_each=8))
+                    if hasattr(window, "set_plan"):
+                        window.set_plan(kb.plan_line())
                 except Exception:
                     pass
             window.set_plot(kb.episodic_summary or "(no plot summary yet - the LLM builds this)")
@@ -3126,7 +3102,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 "Dialogue mem": len(kb.dialogue_history),
                 "Actions mem": len(kb.action_history),
                 "Hints": len(kb.hints),
-                "Observations": len(kb.observations),
+                "Ways walked": len(kb.trail["edges"]),
                 "Searched empty": len(kb.searched_empty),
                 "Plot summary (chars)": len(kb.episodic_summary),
                 "Turns": _ts.get("turns", 0),
@@ -3141,9 +3117,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     pass
             if hasattr(window, "set_action_digest"):
                 try:
-                    # 450 = the default shown action-log window; the digest is
-                    # everything older that has scrolled off it.
-                    window.set_action_digest(kb.action_digest(450))
+                    window.set_action_digest("\n".join(kb.action_view(60)))
                 except Exception:
                     pass
         except Exception:
@@ -3246,15 +3220,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         _said = (_a.get("said") or "").strip()
         if _said:
             _who = _a.get("who") or "someone"
-            if kb.note_observation(f'{_who}: "{_said}"', kind="heard", step=step):
+            if kb.note_overheard(_who, _said):
                 print(f"[{step:03d}] overheard {_who}: {_said}")
     for _o in (state.get("objects") or []):
         _onm = _o.get("name") or ""
         _is_container = _o.get("container") or _o.get("body")
         if _is_container or kb.is_notable_object(_onm):
             _ox, _oy = _ptx + _o.get("dx", 0), _pty + _o.get("dy", 0)
-            kb.note_observation(f"{_onm} at ({_ox},{_oy})", kind="seen", step=step)
-            # ALSO record it as a goto-able PLACE so the agent can RETURN to it
+            # Record it as a goto-able PLACE so the agent can RETURN to it
             # later ("goto chest", "goto parrot") instead of losing its location
             # when it scrolls off the per-turn "objects nearby" list. This turns
             # ephemeral sightings into durable, navigable memory. Skip ultra-
@@ -3270,7 +3243,6 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # Record NPC dialog into the journal + dialogue history (with speaker).
     npc_text = state.get("npc_text")
     if state.get("conversation_in_progress") and npc_text:
-        kb.add_journal(npc_text)
         cur_npc = session.get("current_npc", "?")
         # Speaker attribution rule: we ONLY trust a speaker that was set
         # deliberately - when the agent issued a `talk` action (current_npc set
@@ -3280,8 +3252,12 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         # nearby "dog". Per policy, unknown attribution defaults to a clearly
         # labelled "unknown speaker" so nothing is ever blamed on the wrong
         # character. (Better a truthful "unknown" than a confident wrong guess.)
-        if cur_npc in ("?", "", None):
-            cur_npc = "unknown speaker"
+        # The engine knows whose face is up. People walk up and start talking by
+        # themselves: the whole scene of Feridwyn accusing Tobias, and Camille
+        # begging us to clear him, was filed under "unknown speaker" and lost.
+        _speaker = state.get("speaker")
+        if cur_npc in ("?", "", None, "unknown speaker"):
+            cur_npc = _speaker or "unknown speaker"
             session["current_npc"] = cur_npc
         # NAME REVEAL: NPCs are shown by a generic role ("shopkeeper", "peasant",
         # "guard") until they tell you their name. When a line reveals "My name
@@ -3300,23 +3276,17 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 cur_npc = _real
                 session["current_npc"] = _real
                 print(f"[{step:03d}] name reveal: merged '{_mn.group(0)}' -> {_real}")
-        kb.record_npc_line(cur_npc, npc_text)
+        # A companion may speak up in somebody else's talk: their line is theirs,
+        # the topics offered stay with the person being talked to.
+        kb.record_npc_line(_speaker or cur_npc, npc_text)
         # Capture the answer TOPICS offered now (the dialogue-tree branches) so
         # the agent has a persistent record of what it can still ask this NPC.
         if state.get("answers"):
             kb.record_npc_choices(cur_npc, state.get("answers"))
-        # Passively capture durable knowledge (NPC notes + task-like quests)
-        # from each NEW line, so the structured memory builds up even though
-        # the model rarely calls the journal tools itself.
         if npc_text != session.get("last_captured_line"):
             session["last_captured_line"] = npc_text
-            # Party companions follow you, so a "follow up with them" quest is a
-            # useless navigation target - just note what they said, no quest.
-            _party = {n.get("name") for n in (state.get("nearby") or []) if n.get("in_party")}
-            if cur_npc in _party:
-                kb.note_npc(cur_npc, npc_text[:200])
-            else:
-                kb.auto_note_from_dialogue(cur_npc, npc_text)
+            # (What they say is in their record, word for word; notes on people
+            # are the agent's own.)
             # Cross-cutting TOPIC capture: file this line under the subject the
             # agent last asked about (the chosen dialogue topic), so knowledge
             # about themes like "the Fellowship" aggregates across every NPC.
@@ -3791,9 +3761,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         else:
             session["auto_pages"] = 0
             session["speech_pages"] = []
-            res = ollama.chat_ex(get_effective_system_prompt(), _user, images=_imgs)
+            res = ollama.chat_ex(prompt_for_state(state), _user, images=_imgs)
         reply = res["content"]
         reason, action = parse_reply(reply, salvage=not _ng)
+        if not reason.startswith("(") and len(reason.strip()) > 2:
+            session["own_reason"] = reason
         # --no-guards experiment: snapshot the model's OWN parsed action so we
         # can restore it before dispatch, letting the raw model drive with the
         # guard overrides neutralized (we still keep the essential normalizers:
@@ -4045,7 +4017,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         if window.available:
             window.set_context_dump(
                 f"===== TURN {kb.turn_counter} =====\n"
-                f"----- SYSTEM PROMPT -----\n{get_effective_system_prompt()}\n\n"
+                f"----- SYSTEM PROMPT -----\n{prompt_for_state(state)}\n\n"
                 f"----- USER (per-turn state) -----\n{_user}\n\n"
                 f"----- MODEL REPLY -----\n{reply}\n")
         # Tool-call stats: count this turn and whether the model's reply parsed
@@ -4078,6 +4050,29 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         except Exception:
             _obj = None
         if isinstance(_obj, dict):
+            _q1 = _obj.get("quest")
+            for q in (_q1 if isinstance(_q1, list) else [_q1]):
+                if not (isinstance(q, dict) and str(q.get("title") or "").strip()):
+                    continue
+                _t = str(q["title"]).strip()
+                _is_new = kb.find_quest(_t) is None
+                if _is_new:
+                    kb.add_quest(title=_t, priority=q.get("priority") or 5)
+                kb.update_quest(_t, priority=q.get("priority"), notes=q.get("notes"),
+                                next_step=q.get("next") or "", where=q.get("where") or "",
+                                who=q.get("who") or "", why=q.get("why") or "",
+                                status="done" if q.get("done") else None)
+                kb.record_tool("quest", True)
+                if q.get("done"):
+                    kb.reset_talk_gate()
+                    kb.record_action(f"marked quest DONE: {_t}", reason=reason or "")
+                print(f"[{step:03d}] quest {'added' if _is_new else 'changed'}: {q}")
+            _pn = _obj.get("person")
+            for n in (_pn if isinstance(_pn, list) else [_pn]):
+                if isinstance(n, dict) and n.get("name") and n.get("note"):
+                    kb.note_npc(str(n["name"]), str(n["note"]))
+                    kb.record_tool("person", True)
+                    print(f"[{step:03d}] note on {n['name']}: {n['note']}")
             _nq = _obj.get("new_quest") or _obj.get("quests")
             _items = _nq if isinstance(_nq, list) else ([_nq] if isinstance(_nq, dict) else [])
             for q in _items:
@@ -4145,10 +4140,16 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # is working on. Tagged onto the action log (shows quest switches).
             _cq = _obj.get("set_current_quest") or _obj.get("current_quest")
             if isinstance(_cq, str) and _cq.strip():
+                _known = kb.find_quest(_cq)
+                if _known is not None:
+                    _cq = _known["title"]
                 if _cq.strip() != (kb.current_quest or ""):
                     kb.set_current_quest(_cq)
                     kb.record_tool("set_current_quest", True)
                     print(f"[{step:03d}] current quest -> {_cq}")
+        if getattr(args, "overlay_file", None):     # say why, then do it
+            _write_overlay(args.overlay_file, step, action, session.get("own_reason", ""),
+                           plan=kb.plan_line())
         # Track context usage so we can see if the prompt is bloating/truncating.
         pt = res.get("prompt_tokens", 0)
         session["last_prompt_tokens"] = pt
@@ -4340,21 +4341,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
 
     if isinstance(action, dict) and action.get("type") == "recall":
         who = str(action.get("name") or action.get("npc") or action.get("topic") or action.get("location") or "").strip()
-        # PLACE recall first: if it's a location the agent mapped, return its
-        # coordinates (the gazetteer lookup - x,y). Then NPC, then topic.
-        _ppos = kb.place_pos(who) if who else None
-        if _ppos and _ppos[0] is not None:
-            rec = {"place": who, "known": True, "tx": _ppos[0], "ty": _ppos[1],
-                   **({"hint": f"goto {who} (or {{tx:{_ppos[0]},ty:{_ppos[1]}}}) to travel there"}
-                      if _ADVICE else {})}
-        else:
-            rec = kb.recall_npc(who) if who else {"known": False, "name": who}
-            # If it's not a known person, try the shared topic KB (e.g. "Fellowship").
-            if who and not rec.get("known"):
-                trec = kb.recall_topic(who)
-                if trec.get("known"):
-                    rec = {"topic": trec["name"], "known": True,
-                           "notes": trec.get("notes", [])}
+        rec = kb.recall(who)
         session["recalled"] = rec
         # Same subject, same answer as last time: say so. qwen3.8 recalled
         # "Christopher's son" every turn for 100+ turns hoping notes would
@@ -4381,14 +4368,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     #     NAME with coordinates (x,y[,z]) - defaults to the avatar's current
     #     tile if none given - so it can build its own mental map of places and
     #     'goto <name>' or 'recall <name>' them later. ("annotate" is a synonym.)
-    if isinstance(action, dict) and action.get("type") in ("map", "annotate"):
+    if isinstance(action, dict) and action.get("type") in ("map", "annotate", "mark"):
         label = str(action.get("label") or action.get("name")
                     or action.get("location") or "").strip()
         pp = state.get("player") or {}
         tx = action.get("tx", action.get("x", pp.get("tx", 0)))
         ty = action.get("ty", action.get("y", pp.get("ty", 0)))
         if label:
-            kb.record_place(label, tx, ty, kind="marked", note=str(action.get("note", "")))
+            kb.record_place(label, tx, ty, kind=str(action.get("kind") or "marked"),
+                            note=str(action.get("note", "")))
             kb.record_action(f"mapped '{label}' @({tx},{ty})")
             if window.available:
                 window.set_action(f"[map] {label} @ ({tx},{ty})")
@@ -5840,6 +5828,13 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     action = dict(action, tx=_pt[0], ty=_pt[1])
                     result = _r2
                     break
+    # Too far to plan in one go: follow ways walked before, if they lead there.
+    if (isinstance(action, dict) and action.get("type") == "goto"
+            and action.get("tx") is not None and isinstance(result, dict)
+            and not result.get("ok") and "no path" in str(result.get("error", ""))
+            and kb is not None):
+        result = _walk_the_trail(exult, kb, state, (action["tx"], action["ty"]),
+                                 result, session, step)
     result = _plain_result(result)
     _ok = result.get("ok") if isinstance(result, dict) else None
     # Canonical action type for the post-dispatch outcome tracking below. Assign
@@ -6294,8 +6289,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     outcome = f" -> reads: \"{_txt[:120]}\""
                     # Durable: record the sign's text as an observation and show
                     # it to the model this turn via last_look.
-                    kb.note_observation(f'read {_tgt}: "{_txt[:160]}"', kind="read",
-                                        step=step)
+                    _pr = state.get("player") or {}
+                    kb.note_read(f'{_tgt} reads: "{_txt}"', (_pr.get("tx"), _pr.get("ty")))
                     session["last_look"] = f'The {_tgt} reads: "{_txt}"'
                     # A sign names the building it hangs on: far better than
                     # guessing "tavern/inn" from the furniture.
@@ -6411,8 +6406,9 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # Overlay text for the video stream (ffmpeg drawtext reads this file live).
     # Shows what the LLM is doing + why, so viewers see the reasoning.
     if getattr(args, "overlay_file", None):
-        _write_overlay(args.overlay_file, step, action, reason,
-                       thinking=session.get("last_thinking", ""))
+        _write_overlay(args.overlay_file, step, action,
+                       session.get("own_reason") or reason,
+                       thinking=session.get("last_thinking", ""), plan=kb.plan_line())
     time.sleep(args.delay)
 
 
@@ -6466,7 +6462,7 @@ def _write_overlay_in_place(path: str, text: str, size: int = 2048) -> None:
 
 
 def _write_overlay(path: str, step: int, action: dict, reason: str,
-                   thinking: str = "") -> None:
+                   thinking: str = "", plan: str = "") -> None:
     """Write the stream overlay: the agent's REASONING (and raw THINKING if the
     model emits it) - NOT the action. Viewers already see the action happen in
     the game; the interesting part is *why*. Sanitized so ffmpeg drawtext
@@ -6475,7 +6471,7 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         import re as _re
         def clean(s: str) -> str:
             s = _re.sub(r"[\r\n]+", " ", str(s))
-            s = _re.sub(r"[:%\\']", " ", s)       # chars drawtext treats specially
+            s = _re.sub(r"[%\\]", " ", s)         # what drawtext expands in a file
             s = _re.sub(r"\s+", " ", s).strip()
             return s
 
@@ -6530,9 +6526,14 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
         # the box border) at this font size; spacing matches go_live.sh.
         _spacing = max(2, _FONT_SIZE // 4)
         _max_lines = max(3, (512 - 392 - 8) // (_FONT_SIZE + _spacing))
-        # Reasoning first (the "why"), up to 3 lines filling the frame width.
+        # The plan (the quest being worked on: goal, next step, why), which
+        # stays up; then the reason for this turn.
+        plan = clean(plan)
+        if plan:
+            parts.extend(wrap_px("PLAN - " + plan, _PX_BUDGET, 4))
         if rsn:
-            parts.extend(wrap_px(rsn, _PX_BUDGET, 3))
+            parts.extend(wrap_px("NOW - " + rsn if plan else rsn, _PX_BUDGET,
+                                 max(2, _max_lines - len(parts))))
         # If the model emitted raw thinking (reasoning models), fill the rest
         # of the strip with it, prefixed so viewers can tell them apart.
         if thk:
@@ -6557,6 +6558,89 @@ def _write_overlay(path: str, step: int, action: dict, reason: str,
 _FOOD_WORDS = ("beef", "mutton", "ham", "bread", "apple", "cheese", "fish", "meat",
                "sausage", "egg", "cake", "grapes", "carrot", "fruit", "potion", "pumpkin",
                "ribs", "chicken", "flounder", "trout", "jerky", "roll", "pastry")
+
+
+def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
+                    session: dict, step: int) -> dict:
+    """Walk to a far-off tile by the points of ways walked before. Stops when
+    somebody speaks to us, someone hostile comes near or we get hurt, as a
+    player would. Returns the result to report for the goto."""
+    import time as _t
+    pp = state.get("player") or {}
+    here = (pp.get("tx"), pp.get("ty"))
+    if here[0] is None:
+        return result
+    route = kb.find_route(here, goal)
+    if not route:
+        return result
+
+    def far(a, b):
+        return max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+    hp = pp.get("hp") or 0
+    print(f"[{step:03d}] following the trail to {goal}: {len(route)} points")
+    stop, at = "", here
+    k, misses = 0, 0
+    _end = _t.time() + 420
+    while k < len(route) and not stop:
+        # Head for the furthest point that can be planned from here.
+        ahead = [k]
+        while ahead[-1] + 1 < len(route) and far(route[ahead[-1] + 1], at) <= 60:
+            ahead.append(ahead[-1] + 1)
+        hop = None
+        for i in reversed(ahead[-4:]):
+            try:
+                r = exult.act({"type": "goto", "tx": route[i][0], "ty": route[i][1]})
+            except Exception:
+                return {"ok": False, "error": "the walk was interrupted"}
+            if isinstance(r, dict) and r.get("ok"):
+                hop = i
+                break
+        if hop is None:
+            stop = "found no way on from there"
+            break
+        last, still = None, 0
+        while True:
+            _t.sleep(0.25)
+            try:
+                st = exult.observe()
+            except Exception:
+                break
+            q = st.get("player") or {}
+            at = (q.get("tx"), q.get("ty"))
+            still = still + 1 if at == last and not st.get("moving") else 0
+            last = at
+            foe = next((n.get("name") for n in st.get("nearby") or [] if n.get("hostile")
+                        and max(abs(n.get("dx", 99)), abs(n.get("dy", 99))) <= 14), None)
+            if st.get("conversation_in_progress"):
+                stop = "someone spoke to you"
+            elif foe:
+                stop = f"a hostile {foe} is near"
+            elif (q.get("hp") or 0) < hp - 1:
+                stop = "you were hurt"
+            elif _t.time() > _end:
+                stop = "it is a long way"
+            if stop or still >= 4 or far(at, route[hop]) <= 2:
+                break
+        if far(at, route[hop]) <= 6:
+            kb.record_trail(here, at)
+            here, k, misses = at, hop + 1, 0
+        elif not stop:
+            misses += 1
+            if misses >= 3:
+                stop = "could not get any further"
+    session["trail_at"] = at
+    if stop:
+        exult.act({"type": "stop"})
+        session["last_bump"] = (f"You walked along a way you know towards ({goal[0]},{goal[1]}) "
+                                f"and stopped at ({at[0]},{at[1]}), {far(at, goal)} tiles short: {stop}.")
+        return {"ok": True, "did": "goto", "tx": at[0], "ty": at[1]}
+    r = exult.act({"type": "goto", "tx": goal[0], "ty": goal[1]})
+    if isinstance(r, dict) and r.get("ok"):
+        return r
+    session["last_bump"] = (f"You walked along a way you know to ({at[0]},{at[1]}), "
+                            f"{far(at, goal)} tiles from ({goal[0]},{goal[1]}); from there "
+                            "no way on was found.")
+    return {"ok": True, "did": "goto", "tx": at[0], "ty": at[1]}
 
 
 def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
@@ -6689,7 +6773,7 @@ def run_loop(args, window: "ThoughtsWindow", ollama, exult_proc=None) -> None:
     kb.reset_tool_stats()
     if args.memory_file:
         print(f"[+] Loaded journal: {len(kb.quests)} quests, "
-              f"{len(kb.npcs)} NPCs, {len(kb.journal)} notes")
+              f"{len(kb.npcs)} NPCs, {len(kb.topics)} topics")
         # Seed the agent's context on load with a brief orientation of where it
         # left off (open quests, known places, what it's learned), so it resumes
         # with continuity instead of re-discovering everything. Shown as the

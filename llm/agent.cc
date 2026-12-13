@@ -1645,6 +1645,14 @@ namespace LLM_agent {
 		os << ']';
 		// The most recent line the NPC spoke, if any.
 		os << ',' << json_str("npc_text", conv ? conv->get_last_npc_text() : std::string());
+		// ...and who it was: people walk up and start talking by themselves,
+		// and companions speak up in the middle of someone else's talk.
+		if (in_progress && conv->get_last_speaker() > 0) {
+			Actor* who = gwin->get_npc(conv->get_last_speaker());
+			if (who) {
+				os << ',' << json_str("speaker", who->get_name());
+			}
+		}
 
 		// Ambient speech: floating text shown over characters/objects outside a
 		// formal conversation (e.g. a cat's "Meeow", townsfolk barks, warnings).

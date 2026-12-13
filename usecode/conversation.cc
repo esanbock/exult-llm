@@ -558,6 +558,10 @@ void Conversation::show_npc_message(const char* msg) {
 	translate_usecode_text(translated);
 	msg = translated.c_str();
 	last_npc_text = translated;    // Remember for the LLM agent bridge.
+	{
+		const auto who = face_npcs.find(face_info[last_face_shown]->face_num);
+		last_speaker   = who != face_npcs.end() ? who->second : -1;
+	}
 	// Wait for any sprite effects to finish before showing text.
 	Effects_manager* eman = gwin->get_effects();
 	if (eman->has_active_sprites()) {
