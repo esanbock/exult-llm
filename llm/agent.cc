@@ -2179,6 +2179,12 @@ namespace LLM_agent {
 				// Avatar always is. So companions that fell behind at a door
 				// stayed behind for good. Once the Avatar has stopped, give
 				// them the same catch-up.
+				// Someone told to flee runs on after the weapons are put away, and
+				// stands still for good once out of sight: call him back.
+				if (!gwin->in_combat() && m != av && !m->is_dead() && !m->get_flag(Obj_flags::asleep)
+					&& m->can_act_charmed() && m->get_schedule_type() == Schedule::combat) {
+					m->set_schedule_type(Schedule::follow_avatar);
+				}
 				if (!av->is_moving() && !m->is_dead()
 					&& m->get_schedule_type() == Schedule::follow_avatar
 					&& !m->get_flag(Obj_flags::asleep) && m->distance(av) > 20) {
@@ -4269,8 +4275,21 @@ namespace LLM_agent {
 							}
 						}
 					}
+					Tile_coord ot = fbest ? fbest->get_tile() : at;
+					// Laid caltrops, which the search above passes over.
+					for (int y = -20; y <= 20; ++y) {
+						for (int x = -20; x <= 20; ++x) {
+							const Tile_coord t((at.tx + x + c_num_tiles) % c_num_tiles, (at.ty + y + c_num_tiles) % c_num_tiles, at.tz);
+							const int        d = std::abs(x) + std::abs(y);
+							Egg_object* const f = d < fbest_d ? harm_at(t) : nullptr;
+							if (f && f->is_dragable() && lower_name(f).find(wlow) != std::string::npos) {
+								fbest_d = d;
+								fbest   = f;
+								ot      = t;
+							}
+						}
+					}
 					if (fbest) {
-						const Tile_coord ot = fbest->get_tile();
 						const int ddx = ot.tx - at.tx, ddy = ot.ty - at.ty;
 						std::string dir;
 						if (ddy < -1) dir += "north";
