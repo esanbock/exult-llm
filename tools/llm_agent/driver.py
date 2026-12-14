@@ -264,7 +264,8 @@ conversation ends.
               "floor": "above yours" or "below yours", for who is on another.
               condition: sleeping, paralyzed, poisoned, charmed...; a sleeper
               cannot be talked to.
-  party     - your companions: health, food, hunger, weapon (as fights_with), how
+  party     - your companions: health, food, hunger, weapon (as fights_with), what
+              they wear, how
               each fights if not "nearest", and whether they are with you.
   objects   - things: {name, tx, ty, tz, dir}. "body": a body that holds something;
               "searchable_container": a chest, desk, bag...; "contents": what was
@@ -1560,6 +1561,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
             + (f", {_weapon(m['fights_with'])}" if m.get("fights_with") else "")
             + (f", also carries: {'; '.join(_spare_weapons(m))}" if _spare_weapons(m) else "")
+            + (f", wears: {_wears(state, m.get('name'))}" if _wears(state, m.get("name")) else "")
             + (f", fights: {m['fights']}" if m.get("fights") not in (None, "", "nearest") else "")
             + (", with you" if max(abs(m.get("dx", 0)), abs(m.get("dy", 0))) <= 12
                else f", NOT with you: {_compass(m.get('dx', 0), m.get('dy', 0))} tiles away")
@@ -2058,6 +2060,13 @@ def _weapon(w) -> str:
     return (f"{w.get('name')} ({w.get('kind')}, reach {w.get('range')}{''.join(what)}"
             + ("" if shots is None else "; " + (", ".join(f"{n} {k}" for k, n in shots.items())
                                                 or "nothing to shoot")) + ")")
+
+
+def _wears(state: dict, name) -> str:
+    """What a companion has on, their weapon and pack aside."""
+    sh = next((h for h in state.get("sheets") or [] if h.get("name") == name), {})
+    return ", ".join(str(v) for k, v in (sh.get("worn") or {}).items()
+                     if k not in ("weapon", "quiver", "backpack"))
 
 
 def _door_state(d: dict) -> str:
