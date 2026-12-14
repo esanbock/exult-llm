@@ -2342,6 +2342,12 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
     if (action.get("type") in ("use", "take", "pickup", "drop", "equip", "read")
             and action.get("item") and not action.get("name")):
         action["name"] = action.pop("item")
+    # A player double-clicks a book or a sign and reads it. "use" opened it on
+    # the screen and told nothing; "read" brings back the words.
+    if (action.get("type") == "use" and not action.get("on") and action.get("tx") is not None
+            and re.fullmatch(r"(book|sign|plaque|document|tombstone|monolith|note|letter|scroll)s?",
+                             str(action.get("name") or "").strip().lower())):
+        action["type"] = "read"
     if action.get("type") == "combat" and action.get("on") is not None:
         action["on"] = int(str(action["on"]).strip().lower() in ("true", "1", "on", "yes"))
     # "torch x5" is how a container lists five of them.
