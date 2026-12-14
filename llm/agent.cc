@@ -3504,7 +3504,8 @@ namespace LLM_agent {
 					{head, "head"},     {torso, "torso"},   {legs, "legs"},
 					{feet, "feet"},     {lhand, "weapon"},  {rhand, "shield/hand"},
 					{belt, "belt"},     {amulet, "amulet"}, {cloak, "cloak"},
-					{gloves, "gloves"}, {lfinger, "ring"},  {backpack, "backpack"}};
+					{gloves, "gloves"}, {lfinger, "ring"},  {rfinger, "other ring"},
+					{quiver, "quiver"}, {back_2h, "back"}, {earrings, "ears"}, {backpack, "backpack"}};
 			std::ostringstream inv;
 			inv << "{\"ok\":true,\"did\":\"inventory\",\"worn\":{";
 			bool wfirst = true;
@@ -3571,7 +3572,7 @@ namespace LLM_agent {
 						<< json_int("intelligence", pm->get_property(Actor::intelligence)) << ','
 						<< json_int("combat", pm->get_property(Actor::combat)) << ','
 						<< json_int("magic", pm->get_property(Actor::magic)) << ','
-						<< json_int("level", pm->get_level()) << ','
+						<< json_int("experience", pm->get_property(Actor::exp)) << ',' << json_int("level", pm->get_level()) << ','
 						<< json_int("training_points", pm->get_property(Actor::training)) << "},\"worn\":{";
 					bool pwfirst = true;
 					for (const auto& s : slots) {
