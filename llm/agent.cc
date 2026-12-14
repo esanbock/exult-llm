@@ -95,6 +95,13 @@ static string person_name(const Game_object* who) {
 	return name;
 }
 
+// 1 if there is nothing in it: of two bodies lying on one spot, "the body" is
+// the one worth searching (a fresh deer lay on top of an emptied one).
+static int holds_nothing(Game_object* obj) {
+	Container_game_object* const c = obj->as_container();
+	return !c || c->get_objects().is_empty();
+}
+
 // Would walking here poison him? (Swamp, unless he is dressed for it.)
 static bool poisons_at(Actor* who, const Tile_coord& t) {
 	if (t.tz != 0) {
@@ -1311,6 +1318,30 @@ namespace LLM_agent {
 	// the open passage when it has swung open). But "occupied" counts PEOPLE:
 	// standing in an open doorway made it read closed. Someone standing on
 	// one of those tiles proves it is floor, i.e. the door is open.
+	// Is it only branches that hang over this spot? Every tall tree counted as
+	// a roof, so whoever kept under the trees was never told of at all.
+	bool only_branches_over(const Tile_coord& t, int height) {
+		Game_object_vector above;
+		Game_object::find_nearby(above, Tile_coord(t.tx, t.ty, height), -1, 10, 128);
+		bool branches = false;
+		for (Game_object* obj : above) {
+			if (!obj || obj->as_actor() || !obj->get_footprint().has_world_point(t.tx, t.ty)) {
+				continue;
+			}
+			const Shape_info& info = obj->get_info();
+			const int         base = obj->get_lift();
+			if (base > height || base + info.get_3d_height() <= height) {
+				continue;
+			}
+			const std::string low = lower_name(obj);
+			if (info.get_shape_class() == Shape_info::building || obstacle_kind(low, info) == '^') {
+				return false;
+			}
+			branches = branches || low.find("tree") != std::string::npos || low.find("evergreen") != std::string::npos;
+		}
+		return branches;
+	}
+
 	// Can the player see this person? Exult draws roofs over every building
 	// while the avatar is outdoors, so someone under a roof is not on screen
 	// (the agent talked to the Mayor through the town hall wall from 14 tiles
@@ -1327,7 +1358,8 @@ namespace LLM_agent {
 			return false;
 		}
 		const Tile_coord t = npc->get_tile();
-		if (chunk->is_roof(t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, t.tz) >= 31) {
+		const int cover = chunk->is_roof(t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, t.tz);
+		if (cover >= 31 || only_branches_over(t, cover)) {
 			return false;
 		}
 		// Under cover, but still in plain view through an open door or arch
@@ -4181,7 +4213,7 @@ namespace LLM_agent {
 				if (have_xy && (std::abs(ot.tx - (int)wtx) + std::abs(ot.ty - (int)wty) > 2)) {
 					continue;
 				}
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				const int d = 2 * (std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty)) + holds_nothing(obj);
 				if (best_d < 0 || d < best_d) { best_d = d; best = obj; }
 			}
 			if (!best) {
@@ -5098,12 +5130,11 @@ namespace LLM_agent {
 					const Tile_coord step(
 							(at.tx + ddx + c_num_tiles) % c_num_tiles,
 							(at.ty + ddy + c_num_tiles) % c_num_tiles, at.tz);
-					if (!gmap->is_tile_occupied(step)) {
-						const int w   = gwin->get_width();
-						const int h   = gwin->get_height();
-						const int sx  = w / 2 + ddx * 40;
-						const int sy  = h / 2 + ddy * 40;
-						gwin->start_actor(sx, sy, static_cast<int>(speed));
+					// One step and no more, and not off the bank into a swamp:
+					// a mouse walk went on for several tiles, and with the
+					// Avatar in the swamp the whole party waded in after.
+					if (!gmap->is_tile_occupied(step) && (g_may_wade || !poisons_at(av, step))) {
+						av->walk_to_tile(step, static_cast<int>(speed), 0);
 						return "{\"ok\":true,\"did\":\"goto\",\"stepped\":true,"
 							   + json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + "}";
 					}
@@ -5201,7 +5232,7 @@ namespace LLM_agent {
 				if (have_xy && (std::abs(ot.tx - (int)wtx) + std::abs(ot.ty - (int)wty) > 2)) {
 					continue;
 				}
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				const int d = 2 * (std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty)) + (is_door ? 0 : holds_nothing(obj));
 				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;
