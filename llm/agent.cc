@@ -2642,7 +2642,7 @@ namespace LLM_agent {
 				static const char* const striking[]
 						= {"moongate", "black gate", "standing stone", "monolith", "altar",    "shrine",   "statue",   "meteor",
 						   "generator", "campfire",  "tombstone",     "columns",  "pedestal", "guillotine", "stocks", "stone harpie",
-						   "telescope", "sword in a stone", "orrery", "cave door"};
+						   "telescope", "sword in a stone", "orrery", "cave door", "knight's bridge piece"};
 				const bool strikes = low == "ship" || low == "pillar"
 									 || (low == "cavern" && !gwin->is_in_dungeon())
 									 || std::any_of(std::begin(striking), std::end(striking), [&low](const char* w) {
@@ -3058,6 +3058,11 @@ namespace LLM_agent {
 				// Not for the agent's eyes: whether a lockpick did its work.
 				os << ',' << json_bool("lock_holds", obj->get_framenum() % 4 >= 2);
 				os << ',' << json_bool("closed", closed);
+				// A door's picture shows its lock: a plate, or a green sign
+				// that glows on one held by magic.
+				if (closed && obj->get_framenum() % 4 >= 2) {
+					os << ',' << json_str("lock", obj->get_framenum() % 4 == 3 ? "magic" : "locked");
+				}
 				os << '}';
 			}
 		}
@@ -5136,6 +5141,11 @@ namespace LLM_agent {
 				// Nothing changed: the door is locked. Reporting "did open"
 				// here sent the model back to the same door for dozens of
 				// turns. Say so, and how to get through.
+				if (frame0 % 4 == 3) {
+					return "{\"ok\":false,\"error\":\"the " + json_escape(onm)
+						   + " didn't open - a green sign glows on it: it is "
+							 "held by a MAGIC lock, not one for keys or picks.\",\"locked\":true}";
+				}
 				return "{\"ok\":false,\"error\":\"the " + json_escape(onm)
 					   + " didn't open - it's LOCKED. Try 'unlock' (uses a key "
 					     "you carry) or use a lockpick on it ({\\\"type\\\":\\\"use\\\","

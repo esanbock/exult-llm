@@ -271,7 +271,8 @@ conversation ends.
               seen in it; "corpse_not_lootable": a body that holds nothing;
               "owned": somebody's property; "town_exit": a gate; "floor" as for
               nearby.
-  doors     - {name, tx, ty, dir, closed}.
+  doors     - {name, tx, ty, dir, closed, lock}. lock: "locked" = a key or a
+              lockpick opens it; "magic" = held by a spell, no key or pick does.
   buildings_nearby - buildings, nearest first: id ("goto" takes it), what it looks
               like, size, what and whom you saw inside and when, whether you have
               been in.
@@ -893,7 +894,7 @@ def describe_room(state: dict, place: str = "") -> str:
     for dr in sorted(doors, key=lambda d: abs(d.get("dx", 0)) + abs(d.get("dy", 0)))[:2]:
         if near(dr, 8):
             d = _dir_word(dr.get("dx", 0), dr.get("dy", 0))
-            st = "closed" if dr.get("closed") else "open"
+            st = _door_state(dr)
             add_obj(f"A door leads {d}; it is {st}.")
 
     bodies = [o for o in objs if o.get("body") and near(o, 10)]
@@ -1316,7 +1317,7 @@ def _ways_out(state: dict, kb) -> str:
         for d in sorted(here["doors"],
                         key=lambda d: abs(d[0] - px) + abs(d[1] - py))[:3]:
             dx, dy = d[0] - px, d[1] - py
-            st = next((("closed" + _tip(" - 'open' it first") if s.get("closed") else "open")
+            st = next(((_door_state(s) + _tip(" - 'open' it first") if s.get("closed") else "open")
                        for s in seen_doors
                        if abs(s.get("dx", 99) - dx) <= 1 and abs(s.get("dy", 99) - dy) <= 1),
                       "")
@@ -1712,7 +1713,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             {"name": d.get("name"), "tx": p.get("tx", 0) + (d.get("dx") or 0),
              "ty": p.get("ty", 0) + (d.get("dy") or 0),
              "dir": _compass(d.get("dx") or 0, d.get("dy") or 0),
-             "closed": d.get("closed")}
+             "closed": d.get("closed"), **({"lock": d["lock"]} if d.get("lock") else {})}
             for d in doors[:6]
         ]
     if kb is not None:
@@ -2057,6 +2058,13 @@ def _weapon(w) -> str:
     return (f"{w.get('name')} ({w.get('kind')}, reach {w.get('range')}{''.join(what)}"
             + ("" if shots is None else "; " + (", ".join(f"{n} {k}" for k, n in shots.items())
                                                 or "nothing to shoot")) + ")")
+
+
+def _door_state(d: dict) -> str:
+    if not d.get("closed"):
+        return "open"
+    return {"magic": "closed by a MAGIC lock (a green sign glows on it)",
+            "locked": "LOCKED"}.get(d.get("lock"), "closed")
 
 
 def _spare_weapons(who: dict) -> list:
@@ -2880,7 +2888,7 @@ def describe_scene(state: dict, kb=None) -> str:
     if doors:
         lines.append("\nDoors/exits nearby:")
         for d in doors[:8]:
-            stt = "closed" if d.get("closed") else "open"
+            stt = _door_state(d)
             lines.append(f"  - a {stt} door {_where(px, py, d.get('dx',0), d.get('dy',0))}")
 
     grid = state.get("grid") or ""
@@ -7188,9 +7196,10 @@ _SIGHT_LOOK = {          # how a thing looks, where its name alone does not say
     "cavern": "a cave mouth",
     "ship": "a sailing ship",
     "campfire": "a fire on the ground",
+    "knight's bridge piece": "giant game pieces standing on a great chequered board laid in the ground",
 }
 _SIGHT_PLACES = ("moongate", "standing stone", "monolith", "meteor", "generator", "black gate",
-                 "altar", "shrine", "sword in a stone", "cavern", "cave door")
+                 "altar", "shrine", "sword in a stone", "cavern", "cave door", "knight's bridge")
 
 
 def _near_known_gate(kb, x: int, y: int) -> bool:
@@ -7225,7 +7234,7 @@ def _sights(state: dict, kb) -> list:
                 continue            # under a roof we are not under
         except Exception:
             pass
-        span = {"standing stone": 24, "cavern": 44}.get(name.lower(), 10)
+        span = {"standing stone": 24, "cavern": 44, "knight's bridge piece": 44}.get(name.lower(), 10)
         g = next((g for g in groups if g[0].lower() == name.lower()
                   and max(abs(g[1][0][0] - x), abs(g[1][0][1] - y)) <= span), None)
         g[1].append((x, y)) if g else groups.append((name, [(x, y)]))

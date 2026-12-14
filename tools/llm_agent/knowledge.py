@@ -916,15 +916,27 @@ class KnowledgeBase:
             return "home"
         return "building"
 
+    @staticmethod
+    def _no_building(contents, doors) -> bool:
+        """A mountain (its box swallowed the house beside it, and it told what
+        lies in a cave nobody had entered) or a giant game piece."""
+        low = {str(k).strip().lower() for k in contents or {}}
+        return ((contents or {}).get("mountain", 0) >= 5
+                or (not doors and low == {"knight's bridge piece"}))
+
     def update_buildings(self, scan: list, turn: int) -> None:
         """Merge a bridge 'buildings' scan into the directory (same building =
         overlapping outline)."""
+        for bid in [k for k, o in self.buildings.items() if self._no_building(o.get("contents"), o.get("doors"))]:
+            del self.buildings[bid]
         for b in scan or []:
             w, h = b["x1"] - b["x0"] + 1, b["y1"] - b["y0"] + 1
             furnish = {k: v for k, v in (b.get("contents") or {}).items()
                        if k.strip().lower() not in self._SCENERY}
             if min(w, h) < 3:
                 continue    # a sliver of awning/wall top
+            if self._no_building(furnish, b.get("doors")):
+                continue
             if not b.get("doors") and not furnish:
                 continue    # town wall, not a building
             key = None
@@ -935,7 +947,7 @@ class KnowledgeBase:
                     key = bid
                     break
             if key is None:
-                key = f"B{len(self.buildings) + 1}"
+                key = f"B{max([int(k[1:]) for k in self.buildings if k[1:].isdigit()], default=0) + 1}"
                 self.buildings[key] = {"id": key, "first_turn": turn, "visited": False,
                                        "seen": {}}
             r = self.buildings[key]
