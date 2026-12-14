@@ -68,6 +68,7 @@
 #include "palette.h"
 #include "vgafile.h"
 #include "combat.h"
+#include "ammoinf.h"
 #include "weaponinf.h"
 
 #include <SDL3/SDL.h>
@@ -1465,6 +1466,67 @@ namespace LLM_agent {
 		return least;
 	}
 
+	// What a weapon does, as the engine works out a hit: the most its own roll
+	// adds to the blow (with the ammunition's, when that is given), the kind of
+	// damage, what else it does to whoever it wounds, and the hands it takes.
+	std::string weapon_facts(const Shape_info& info, const Weapon_info* winf, const Ammo_info* ainf) {
+		int damage = winf->get_damage();
+		int powers = winf->get_powers();
+		int type   = winf->get_damage_type();
+		if (ainf) {
+			damage += ainf->get_damage();
+			powers |= ainf->get_powers();
+			if (ainf->get_damage_type() != Weapon_data::normal_damage) {
+				type = ainf->get_damage_type();
+			}
+		}
+		std::string does;
+		const auto  add = [&does](bool so, const char* what) {
+            if (so) {
+                does += (does.empty() ? "" : ", ") + std::string(what);
+            }
+		};
+		add(type == Weapon_data::fire_damage, "fire");
+		add(type == Weapon_data::magic_damage, "magic");
+		add(type == Weapon_data::lightning_damage, "lightning");
+		add(type == Weapon_data::ethereal_damage, "ethereal");
+		add(type == Weapon_data::sonic_damage, "sonic");
+		add((powers & Weapon_data::poison) != 0, "can poison");
+		add((powers & Weapon_data::sleep) != 0, "can put to sleep");
+		add((powers & Weapon_data::charm) != 0, "can charm");
+		add((powers & Weapon_data::curse) != 0, "can curse");
+		add((powers & Weapon_data::paralyze) != 0, "can paralyze");
+		add((powers & Weapon_data::magebane) != 0, "drains mana");
+		add(winf->explodes() || (ainf && ainf->explodes()), "explodes");
+		add(winf->autohits() || (ainf && ainf->autohits()), "always hits");
+		add(winf->lucky() || (ainf && ainf->lucky()), "hits more easily");
+		add(winf->returns(), "comes back when thrown");
+		const int spot = info.get_ready_type();
+		return json_int("damage", damage) + "," + json_bool("two_hands", spot == both_hands) + "," + json_str("does", does);
+	}
+
+	// The weapons somebody carries, in hand or pack, each kind once.
+	std::string weapons_carried(Actor* who) {
+		Game_object_vector things;
+		who->get_objects(things, c_any_shapenum, c_any_qual, c_any_framenum);
+		std::set<std::string> told;
+		std::ostringstream    os;
+		for (Game_object* it : things) {
+			const Weapon_info* const winf = it ? it->get_info().get_weapon_info() : nullptr;
+			const int                spot = it ? it->get_info().get_ready_type() : -1;
+			if (!winf || winf->get_damage() <= 0 || (spot != lhand && spot != rhand && spot != both_hands)
+				|| !told.insert(it->get_name()).second) {
+				continue;
+			}
+			const int uses = winf->get_uses();
+			os << (told.size() > 1 ? ",{" : "{") << json_str("name", it->get_name()) << ','
+			   << json_str("kind", uses == Weapon_info::ranged ? "ranged" : uses == Weapon_info::melee ? "melee" : "thrown")
+			   << ',' << json_int("range", who->get_effective_range(winf)) << ','
+			   << weapon_facts(it->get_info(), winf, nullptr) << '}';
+		}
+		return "[" + os.str() + "]";
+	}
+
 	// What somebody fights with: the weapon, how it is used, how far it reaches,
 	// and what there is to shoot or throw.
 	std::string weapon_of(Actor* who) {
@@ -1477,6 +1539,12 @@ namespace LLM_agent {
 		const int uses = winf ? winf->get_uses() : static_cast<int>(Weapon_info::melee);
 		os << json_str("kind", uses == Weapon_info::ranged ? "ranged" : uses == Weapon_info::melee ? "melee" : "thrown")
 		   << ',' << json_int("range", who->get_effective_range(winf));
+		if (winf && obj) {
+			Game_object* const shot = who->get_readied(quiver);
+			const bool         fits = shot && winf->get_ammo_consumed() >= 0
+							  && In_ammo_family(shot->get_shapenum(), winf->get_ammo_consumed());
+			os << ',' << weapon_facts(obj->get_info(), winf, fits ? shot->get_info().get_ammo_info() : nullptr);
+		}
 		const int family = winf ? winf->get_ammo_consumed() : -1;
 		if (winf && (family >= 0 || uses == Weapon_info::poor_thrown || uses == Weapon_info::good_thrown)) {
 			std::map<std::string, int> shots;
@@ -2162,6 +2230,7 @@ namespace LLM_agent {
 				os << ']';
 			}
 			os << ",\"fights_with\":" << weapon_of(av);
+			os << ",\"weapons\":" << weapons_carried(av);
 			// The stats page a player opens before paying a trainer.
 			os << ",\"stats\":{"
 			   << json_int("strength", av->get_property(Actor::strength)) << ','
@@ -2332,6 +2401,7 @@ namespace LLM_agent {
 														   : "doing something else")
 				   << ',' << json_int("schedule", m->get_schedule_type()) << ','
 				   << json_str("fights", attack_mode_name(m->get_attack_mode())) << ',' << json_bool("protected", m->is_combat_protected()) << ",\"fights_with\":" << weapon_of(m)
+				   << ",\"weapons\":" << weapons_carried(m)
 				   << ','
 				   << json_bool("dead", m->is_dead()) << '}';
 			}

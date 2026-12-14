@@ -238,7 +238,10 @@ conversation ends.
   player    - you: tx, ty, tz, hp, max_hp, hp_pct, gold (the whole party's), food,
               conditions (poisoned, asleep...), standing_on, worn, carrying,
               fights_with (the weapon: melee, ranged or thrown, its reach in tiles,
-              and what there is to shoot or throw), stats; with a spellbook mana
+              the damage it adds to a blow with its ammunition, a blow being that
+              and 1 to a third of your strength, less the foe's armour; if it takes
+              two hands; what else it does; and what there is to shoot or throw),
+              other_weapons (the same for the others you carry), stats; with a spellbook mana
               and spells: what each costs and how many the reagents are enough for.
   time_of_day, hour (0-23), is_night - the clock.
   in_combat - whether you are in combat mode.
@@ -736,6 +739,8 @@ def _party_sheets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                 ["Training points", st.get("training_points")], ["Food", st.get("food")]]
         if who.get("fights_with"):
             rows.append(["Fights with", _weapon(who["fights_with"])])
+        if _spare_weapons(who):
+            rows.append(["Other weapons", "; ".join(_spare_weapons(who))])
         if who.get("fights") or (i == 0 and state.get("fights")):
             rows.append(["Combat mode", who.get("fights") or state["fights"]])
         if i == 0:
@@ -1461,6 +1466,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "worn": p.get("worn") or {},
             "carrying": _tally(p.get("carrying") or []),
             **({"fights_with": _weapon(p["fights_with"])} if p.get("fights_with") else {}),
+            **({"other_weapons": _spare_weapons(p)} if _spare_weapons(p) else {}),
             **({"your_combat_mode": state["fights"]} if state.get("fights") not in (None, "", "nearest") else {}),
             **({"mana": p.get("mana"), "spells": _spell_list(p["spells"])} if p.get("spells") else {}),
             **({"stats": dict(p["stats"], note=(
@@ -1551,6 +1557,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             + (", DEAD" if m.get("dead") else "")
             + (f", {m.get('mode')}" if m.get("mode") and m.get("mode") != "following you" else "")
             + (f", {_weapon(m['fights_with'])}" if m.get("fights_with") else "")
+            + (f", also carries: {'; '.join(_spare_weapons(m))}" if _spare_weapons(m) else "")
             + (f", fights: {m['fights']}" if m.get("fights") not in (None, "", "nearest") else "")
             + (", with you" if max(abs(m.get("dx", 0)), abs(m.get("dy", 0))) <= 12
                else f", NOT with you: {_compass(m.get('dx', 0), m.get('dy', 0))} tiles away")
@@ -2039,9 +2046,22 @@ def _weapon(w) -> str:
     if not isinstance(w, dict):
         return ""
     shots = w.get("shots")
-    return (f"{w.get('name')} ({w.get('kind')} {w.get('range')}"
+    what = []
+    if w.get("damage") is not None:
+        what.append(f", damage 1-{w['damage']}")
+        if w.get("two_hands"):
+            what.append(", two hands")
+        if w.get("does"):
+            what.append(f", {w['does']}")
+    return (f"{w.get('name')} ({w.get('kind')}, reach {w.get('range')}{''.join(what)}"
             + ("" if shots is None else "; " + (", ".join(f"{n} {k}" for k, n in shots.items())
                                                 or "nothing to shoot")) + ")")
+
+
+def _spare_weapons(who: dict) -> list:
+    """The weapons somebody carries besides the one they fight with."""
+    held = (who.get("fights_with") or {}).get("name")
+    return [_weapon(w) for w in who.get("weapons") or [] if w.get("name") != held]
 
 
 def _spell_list(spells: list) -> list:
