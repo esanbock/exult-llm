@@ -7293,7 +7293,16 @@ def _note_passed(st: dict, kb, seen: dict) -> None:
             seen[key] = (name, x, y, bool(o.get("hostile")), "")
 
 
-def _tell_passed(seen: dict, st: dict, kb) -> None:
+def _scan_houses(exult, kb) -> None:
+    try:
+        r = exult.request({"cmd": "buildings", "radius": 40})
+        if isinstance(r, dict) and r.get("ok"):
+            kb.update_buildings(r.get("buildings") or [], kb.turn_counter)
+    except Exception as e:
+        print(f"[walk] no look at the houses on the way: {e!r}", flush=True)
+
+
+def _tell_passed(seen: dict, st: dict, kb, seen_way=None) -> None:
     """Put what a walk went past, and what is no longer in view, before the
     agent on its next turn; landmarks go on its map."""
     pp = st.get("player") or {}
@@ -7314,6 +7323,18 @@ def _tell_passed(seen: dict, st: dict, kb) -> None:
         spots.setdefault(name + (" (HOSTILE)" if hostile else ""), []).append((x, y))
     told += [f"{n}{f' x{len(at)}' if len(at) > 1 else ''} " + " ".join(f"({x},{y})" for x, y in at[:3])
              for n, at in spots.items()]
+    # A house seen for the first time, all along the way (a roof among trees).
+    way = seen_way or [(px, py)]
+    for r in list(kb.buildings.values()):
+        if (r.get("told") or r.get("visited") or r.get("looks_like") in ("building", "town gate")
+                or kb.is_not_a_building(r)):
+            continue
+        if min(max(abs(min(max(x, r["x0"]), r["x1"]) - x), abs(min(max(y, r["y0"]), r["y1"]) - y))
+               for x, y in way) <= 20:
+            r["told"] = True
+            told.insert(0, f"a house new to you, {r['id']}: {r.get('looks_like')} at "
+                           f"({r['x0']}-{r['x1']},{r['y0']}-{r['y1']})"
+                           + (f", door ({r['doors'][0][0]},{r['doors'][0][1]})" if r.get("doors") else ""))
     kb.passed_by = (kb.turn_counter, told[:18])
 
 
@@ -7335,6 +7356,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     _reissues, _reissue_xy = 0, None
     _before, _bad = None, None
     _seen: dict = {}
+    _way: list = []            # the tiles the walk was seen on
     for _i in range(_MAX_POLLS):
         _t.sleep(_POLL_DELAY)
         try:
@@ -7344,6 +7366,10 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         p = st.get("player") or {}
         xy = (p.get("tx"), p.get("ty"))
         moving = bool(st.get("moving"))
+        if xy[0] is not None:
+            _way.append(xy)
+            if kb is not None and len(_way) % 16 == 0:      # houses along the way
+                _scan_houses(exult, kb)
         if kb is not None:
             try:
                 _note_passed(st, kb, _seen)
@@ -7397,8 +7423,9 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         else:
             _still = 0
             _last_xy = xy
-    if kb is not None and _seen:
-        _tell_passed(_seen, st, kb)
+    if kb is not None:
+        _scan_houses(exult, kb)
+        _tell_passed(_seen, st, kb, _way)
     # Mark walked tiles as visited so fog-of-war exploration stays accurate.
     try:
         p = (exult.observe().get("player") or {})
