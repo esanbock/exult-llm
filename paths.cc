@@ -157,6 +157,13 @@ int Actor_pathfinder_client::get_step_cost(
 			}
 		}
 	}
+	// Caltrops, fire: a long way round is better, but they never bar the way.
+	{
+		extern long g_pathfind_budget;    // >= 0 during an agent goto.
+		if ((g_pathfind_budget >= 0 && olist->find_field(to.tx, to.ty)) || npc->shuns_field(to)) {
+			cost += 40;
+		}
+	}
 	// Get 'flat' shapenum.
 	const ShapeID flat     = olist->get_flat(tx, ty);
 	const int     shapenum = flat.get_shapenum();

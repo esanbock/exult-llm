@@ -57,6 +57,7 @@
 #include "objiter.h"
 #include "ready.h"
 #include "effects.h"
+#include "egg.h"
 #include "utils.h"
 #include "Audio.h"
 #include "items.h"
@@ -105,6 +106,12 @@ static bool poisons_at(Actor* who, const Tile_coord& t) {
 			who, gwin, gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk),
 			t.tx % c_tiles_per_chunk, t.ty % c_tiles_per_chunk, water, poison);
 	return poison;
+}
+
+// Caltrops, fire or the like on this tile, or null.
+static Egg_object* harm_at(const Tile_coord& t) {
+	Map_chunk* const ch = Game_window::get_instance()->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk);
+	return ch->find_field(t.tx, t.ty);
 }
 
 // Start the Avatar walking a path AND have the party come along. A mouse-driven
@@ -500,6 +507,18 @@ namespace {
 			}
 		}
 
+		// Caltrops, fire: one can walk there, and is hurt.
+		for (int gy = 0; gy < dimy; ++gy) {
+			for (int gx = 0; gx < dimx; ++gx) {
+				if (rows[gy][gx] == '.'
+					&& harm_at(Tile_coord(
+							(at.tx + (gx - rx) + c_num_tiles) % c_num_tiles, (at.ty + (gy - ry) + c_num_tiles) % c_num_tiles,
+							at.tz))) {
+					rows[gy][gx] = '!';
+				}
+			}
+		}
+
 		auto plot = [&](int tx, int ty, char c) {
 			int dx = tx - at.tx;
 			int dy = ty - at.ty;
@@ -834,7 +853,7 @@ namespace {
 					}
 				}
 				if (away == 0) {
-					r = at.tz == 0 && poisons_at(av, Tile_coord(t.tx, t.ty, 0)) ? '%' : '.';
+					r = harm_at(t) ? '!' : at.tz == 0 && poisons_at(av, Tile_coord(t.tx, t.ty, 0)) ? '%' : '.';
 					continue;
 				}
 				if (away != 99) {
@@ -866,7 +885,7 @@ namespace {
 			bool open = false;
 			for (int i = 0; i < len;) {
 				const char r = rows[edge(i) / w][edge(i) % w];
-				if (r != '.' && r != '%') {
+				if (r != '.' && r != '%' && r != '!') {
 					++i;
 					continue;
 				}
@@ -2267,6 +2286,50 @@ namespace LLM_agent {
 					  [](const auto& a, const auto& b) { return a.first < b.first; });
 			bool first = true;
 			int  count = 0;
+			// Where one can walk from here, worked out when the first foe is told
+			// of: one behind rock is no threat, however near it looks.
+			std::set<std::pair<int, int>> walkable;
+			const auto                    way_to = [&](Actor* who) {
+                constexpr int reach = 30;
+                const int     flags = av->get_type_flags();
+                if (walkable.empty()) {
+                    std::deque<Tile_coord> queue{at};
+                    walkable.emplace(0, 0);
+                    while (!queue.empty()) {
+                        const Tile_coord f = queue.front();
+                        queue.pop_front();
+                        for (int dir = 0; dir < 8; ++dir) {
+                            Tile_coord to((f.tx + step_x[dir] + c_num_tiles) % c_num_tiles,
+                                          (f.ty + step_y[dir] + c_num_tiles) % c_num_tiles, f.tz);
+                            const int  gx = Tile_coord::delta(at.tx, to.tx);
+                            const int  gy = Tile_coord::delta(at.ty, to.ty);
+                            if (std::abs(gx) > reach || std::abs(gy) > reach || walkable.count({gx, gy})) {
+                                continue;
+                            }
+                            const Tile_coord flat = to;
+                            if (!can_step(av, f, to, flags)) {
+                                const Game_object* const in_way = Game_object::find_blocking(flat);
+                                if (!in_way || !in_way->get_info().is_door()) {
+                                    continue;
+                                }
+                                to = flat;    // It may open.
+                            }
+                            walkable.emplace(gx, gy);
+                            queue.push_back(to);
+                        }
+                    }
+                }
+                const TileRect foot = who->get_footprint();
+                for (int y = -1; y <= foot.h; ++y) {
+                    for (int x = -1; x <= foot.w; ++x) {
+                        if (walkable.count({Tile_coord::delta(at.tx, (foot.x + x + c_num_tiles) % c_num_tiles),
+                                            Tile_coord::delta(at.ty, (foot.y + y + c_num_tiles) % c_num_tiles)})) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+			};
 			for (auto& [d, npc] : sorted) {
 				if (count++ >= 24) {    // cap payload size
 					break;
@@ -2303,6 +2366,10 @@ namespace LLM_agent {
 							&& (al == Actor::evil || al == Actor::chaotic);
 					if (hostile) {
 						os << ',' << json_bool("hostile", true);
+					}
+					if ((hostile || npc->get_schedule_type() == Schedule::combat) && npc->get_party_id() < 0 && !npc->is_dead()
+						&& !way_to(npc)) {
+						os << ',' << json_bool("no_way", true);
 					}
 					// Whom they are going for: seen on screen, they turn and
 					// close in on someone.
@@ -2543,6 +2610,32 @@ namespace LLM_agent {
 			}
 		}
 		os << ']';
+
+		// What hurts whoever steps on it, by its name: [tx, ty] each.
+		if (av) {
+			const Tile_coord                                  at = av->get_tile();
+			std::map<std::string, std::vector<std::pair<int, int>>> harm;
+			for (int y = -20; y <= 20; ++y) {
+				for (int x = -20; x <= 20; ++x) {
+					const Tile_coord t((at.tx + x + c_num_tiles) % c_num_tiles, (at.ty + y + c_num_tiles) % c_num_tiles, at.tz);
+					if (Egg_object* const f = harm_at(t)) {
+						const std::string nm = f->get_name();
+						harm[nm.empty() ? "a magic field" : nm].emplace_back(t.tx, t.ty);
+					}
+				}
+			}
+			os << ",\"hazards\":{";
+			bool hfirst = true;
+			for (const auto& [nm, tiles] : harm) {
+				os << (hfirst ? "" : ",") << '"' << json_escape(nm) << "\":[";
+				hfirst = false;
+				for (size_t i = 0; i < tiles.size() && i < 60; ++i) {
+					os << (i ? ",[" : "[") << tiles[i].first << ',' << tiles[i].second << ']';
+				}
+				os << ']';
+			}
+			os << '}';
+		}
 
 		// Every patch of blood in sight, and the footprints left in it. The
 		// object list shows one "blood" however much there is, and the prints
@@ -2824,7 +2917,7 @@ namespace LLM_agent {
 			for (const auto& b : eff->get_blows()) {
 				os << (bfirst ? "" : ",") << '{' << json_int("seq", b.seq) << ',' << json_str("who", b.who) << ','
 				   << json_str("whom", b.whom) << ',' << json_int("points", b.points) << ',' << json_str("result", b.result)
-				   << ',' << json_int("dx", b.dx) << ',' << json_int("dy", b.dy) << ','
+				   << ',' << json_str("cause", b.cause) << ',' << json_int("dx", b.dx) << ',' << json_int("dy", b.dy) << ','
 				   << json_int("tx", b.tx) << ',' << json_int("ty", b.ty) << '}';
 				bfirst = false;
 			}
@@ -2931,6 +3024,11 @@ namespace LLM_agent {
 			run_time();
 			g_hold_armed = false;
 			return;
+		}
+		// The window lost the focus before we were listening: the game has been
+		// paused since, and would be until somebody clicked on it.
+		if (!Game_window::get_instance()->have_focus()) {
+			Game_window::get_instance()->get_focus();
 		}
 		Usecode_machine* uc   = Game_window::get_instance()->get_usecode();
 		Conversation*    conv = uc ? uc->get_conversation() : nullptr;
@@ -4960,7 +5058,10 @@ namespace LLM_agent {
 				}
 				// The rock of a cave hides doors as well as any wall.
 				const std::string stuff = lower(obj->get_name());
-				if (stuff.find("wall") == std::string::npos && stuff.find("cavern") == std::string::npos
+				// So does a door that is not called one.
+				const bool posing = obj->get_info().is_door() && stuff.find("door") == std::string::npos
+									&& stuff.find("gate") == std::string::npos && stuff.find("portcullis") == std::string::npos;
+				if (!posing && stuff.find("wall") == std::string::npos && stuff.find("cavern") == std::string::npos
 					&& stuff.find("mountain") == std::string::npos) {
 					continue;
 				}
@@ -4976,6 +5077,7 @@ namespace LLM_agent {
 			std::sort(walls.begin(), walls.end(), [](const auto& a, const auto& b) {
 				return a.first < b.first;
 			});
+			std::string tried;
 			for (auto& w : walls) {
 				// Many a wall answers a click; a hidden door is one that moves.
 				Game_object*     wall  = w.second.get();
@@ -4990,6 +5092,8 @@ namespace LLM_agent {
 						  << wall->get_quality() << " door " << wall->get_info().is_door()
 						  << " at " << wt.tx << ',' << wt.ty << " moved " << moved
 						  << std::endl;
+				tried += (tried.empty() ? "" : " ") + std::to_string(shape) + ':' + std::to_string(frame) + '@'
+						 + std::to_string(wt.tx) + ',' + std::to_string(wt.ty);
 				if (moved) {
 					return "{\"ok\":true,\"did\":\"search_walls\",\"found\":true,\"tx\":"
 						   + std::to_string(wt.tx) + ",\"ty\":" + std::to_string(wt.ty)
@@ -4999,7 +5103,7 @@ namespace LLM_agent {
 				}
 			}
 			return "{\"ok\":true,\"did\":\"search_walls\",\"found\":false,\"note\":"
-				   "\"pushed the walls within 5 tiles: nothing moved\"}";
+				   "\"pushed the walls within 5 tiles: nothing moved\"," + json_str("log_only", tried) + "}";
 		}
 
 		if (type == "unlock" || type == "use_key") {

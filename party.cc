@@ -469,6 +469,9 @@ static int Get_cost(
 			return max_cost;
 		}
 	}
+	if (npc->shuns_field(to)) {
+		cost += 60;    // Rather a step aside.
+	}
 	const Tile_coord lpos   = leader->get_tile();
 	const int        difftz = to.tz - lpos.tz;
 	const int    // Measure closeness.
@@ -541,7 +544,7 @@ inline bool Is_step_okay(
 		Actor*     leader,    // NPC he's following.
 		Tile_coord to         // Tile to step to.
 ) {
-	if (npc->shuns_swamp(to) || npc->is_pos_invalid() || npc->is_blocked(to)) {    // (To.tz is updated.)
+	if (npc->shuns_swamp(to) || npc->shuns_field(to) || npc->is_pos_invalid() || npc->is_blocked(to)) {    // (To.tz is updated.)
 		return false;
 	}
 	int difftz = to.tz - leader->get_lift();

@@ -223,11 +223,14 @@ conversation ends.
   wounded   - who is below full health, worst first.
   poisoned  - who is losing health to poison.
   enemies   - hostile creatures in sight, nearest first: way and distance, how far
-              they were before, whom they attack.
+              they were before, whom they attack. "no way between you" = it cannot
+              walk to you, nor you to it, within about 30 tiles.
+  hazards   - what lies about that hurts whoever steps on it, such as caltrops or
+              fire, and where.
   standing_by - you are under attack and not in combat mode.
   fight     - blows struck near you since your last turn: who hit whom, for how
-              much, and who was killed. "nobody struck: a trap, fire or sickness,
-              at (x,y)" = harm that no one dealt, and where it happened. Spells
+              much, and who was killed. "caltrops, at (x,y)" or "nobody struck: a
+              trap, fire or sickness, at (x,y)" = harm that no one dealt. Spells
               that failed are here too.
   health_changed - whose health changed since your last turn.
   music_changed - music that began since your last turn: track number, its name if
@@ -293,7 +296,8 @@ conversation ends.
             height. "partial":true in the result = it walked part of the way, and
             another goto goes on from there. It keeps out of swamps, which poison
             the whole party; when there is no other way it says so, and
-            {"wade":true} walks through.
+            {"wade":true} walks through. It goes round caltrops and fire where
+            there is room.
   move    - Walk a few tiles: {"dir":"n|ne|e|se|s|sw|w|nw","steps":N}, or to a tile:
             {"tx":N,"ty":N}.
   stop    - Stop walking. params: none.
@@ -906,7 +910,7 @@ def _reachable_offsets(state: dict):
         return None
     ry, rx = len(rows) // 2, len(rows[0]) // 2
     return {(x - rx, y - ry) for y, row in enumerate(rows)
-            for x, ch in enumerate(row) if ch in ".@"}
+            for x, ch in enumerate(row) if ch in ".@!"}
 
 
 def _building_youre_in(state: dict, kb) -> str:
@@ -999,6 +1003,20 @@ _SEEN_FROM_OUTSIDE = ("door", "sign", "gate", "stair", "ladder", "portcullis")
 _SCREEN_X, _SCREEN_Y = 32, 24
 
 
+def _tell_hazards(state: dict):
+    """Caltrops, fire and the like in sight: what, where the nearest lie."""
+    p = state.get("player") or {}
+    px, py = p.get("tx", 0), p.get("ty", 0)
+    out = []
+    for name, tiles in (state.get("hazards") or {}).items():
+        near = sorted((tuple(t) for t in tiles), key=lambda t: max(abs(t[0] - px), abs(t[1] - py)))
+        if near:
+            out.append(f"{name} on {len(near)} tile{'s' if len(near) > 1 else ''}, nearest "
+                       + " ".join(f"({x},{y})" for x, y in near[:4])
+                       + ": hurts whoever steps there")
+    return out or None
+
+
 def _tell_blows(blows: list, me=None) -> list:
     """Who struck whom since the last turn: "Iolo hit fighter 3 times for 14 and
     killed them". Several of one name can't be told apart, so they are counted."""
@@ -1012,7 +1030,9 @@ def _tell_blows(blows: list, me=None) -> list:
             continue
         k = (nm(b.get("who") or ""), nm(b.get("whom") or "someone"))
         t = told.setdefault(k, {"n": 0, "points": 0, "killed": 0, "knocked out": 0,
-                                "missed": 0, "stopped": 0, "at": []})
+                                "missed": 0, "stopped": 0, "at": [], "cause": set()})
+        if not k[0] and b.get("cause"):
+            t["cause"].add(b["cause"])
         if not k[0] and b.get("tx") is not None and (b["tx"], b["ty"]) not in t["at"]:
             t["at"].append((b["tx"], b["ty"]))      # where the trap or fire was
         t["n"] += b.get("result") not in ("missed", "stopped")
@@ -1024,8 +1044,10 @@ def _tell_blows(blows: list, me=None) -> list:
         if t["n"]:
             bits.append((f"{who} hit {whom}" if who else f"{whom} lost health")
                         + (f" {t['n']} times" if t["n"] > 1 else "") + f" for {t['points']}"
-                        + (" - nobody struck: a trap, fire or sickness, at "
-                           + " ".join(f"({x},{y})" for x, y in t["at"][:3]) if t["at"] else ""))
+                        + (f" - {' and '.join(sorted(t['cause']))}, at " if t["cause"] else
+                           " - nobody struck: a trap, fire or sickness, at " if t["at"] else "")
+                        + ("" if not t["at"] else
+                           " ".join(f"({x},{y})" for x, y in t["at"][:3])))
         elif who:
             bits.append(f"{who} struck at {whom}")
         if t["missed"]:
@@ -1113,10 +1135,11 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
         _foes.append(f"{n.get('name')} {_compass(n['dx'], n['dy']).split()[0]} {d}"
                      + (f" (was {_was} away)" if _was is not None and _was != d else "")
                      + (f", attacking {n['attacking']}" if n.get("attacking") else "")
-                     + (f", {n['condition']}" if n.get("condition") not in (None, "hostile") else ""))
+                     + (f", {n['condition']}" if n.get("condition") not in (None, "hostile") else "")
+                     + (", no way between you: rock, wall or water" if n.get("no_way") else ""))
     if _foes:
         state["enemies"] = _foes
-        if not state.get("in_combat") and any(", attacking" in f for f in _foes):
+        if not state.get("in_combat") and any(", attacking" in f and ", no way" not in f for f in _foes):
             state["standing_by"] = ("You are NOT in combat mode: none of you strikes back. "
                                     '"attack" a foe, or "combat", and the whole party fights.')
     # And whose health changed since you were last told.
@@ -1381,6 +1404,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         "wounded": _who_is_wounded(state),
         "poisoned": _who_is_poisoned(state),
         "enemies": state.get("enemies") or None,
+        "hazards": _tell_hazards(state),
         "fight": state.get("fight") or None,
         "music_changed": state.get("music_changed") or None,
         "health_changed": state.get("health_changed") or None,
@@ -2657,6 +2681,7 @@ _LOCAL_MAP_LEGEND = {
     "/": "an open door",
     ".": "ground you can walk to",
     "%": "swamp you can walk to; it poisons",
+    "!": "caltrops, fire or the like: you can walk there, and it hurts",
     ":": "open ground, but no way to it within this view",
     ">": "a floor above yours that you can walk up to",
     "<": "a floor below yours that you can walk down to",

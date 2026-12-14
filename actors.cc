@@ -1526,6 +1526,21 @@ bool Actor::shuns_swamp(const Tile_coord& t) {
 }
 
 /*
+ *  The same with caltrops, fire and the like: a companion steps round them if he
+ *  can. They do little harm, so they never bar the only way.
+ */
+
+bool Actor::shuns_field(const Tile_coord& t) {
+#ifdef USE_LLM_AGENT
+	return party_id >= 0 && LLM_agent::Agent_server_running()
+		   && gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk)->find_field(t.tx, t.ty);
+#else
+	ignore_unused_variable_warning(t);
+	return false;
+#endif
+}
+
+/*
  *  Approach another actor from offscreen.
  *
  *  Output: 0 if failed.

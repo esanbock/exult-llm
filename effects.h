@@ -67,6 +67,7 @@ public:
 		const char* result;    // "", "knocked out" or "killed".
 		int         dx, dy;    // The one hit, from the avatar.
 		int         tx, ty;    // And the very spot.
+		std::string cause;     // What did it, when nobody did: "caltrops".
 	};
 
 private:
@@ -74,6 +75,7 @@ private:
 	int               heard_seq = 0;
 	std::deque<Blow>  blows;
 	int               blow_seq = 0;
+	std::string       blow_cause;
 	void              note_heard(const char* msg, Game_object* item);
 
 	Game_window*                               gwin;       // Handy pointer.
@@ -108,6 +110,11 @@ public:
 
 	const std::deque<Blow>& get_blows() const {
 		return blows;
+	}
+
+	// What is doing harm just now, if it is no person ("" when done).
+	void set_blow_cause(const std::string& what) {
+		blow_cause = what;
 	}
 
 	void note_blow(Game_object* attacker, Game_object* victim, int points, const char* result);

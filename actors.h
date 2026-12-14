@@ -442,6 +442,7 @@ public:
 	void follow(const Actor* leader);    // Follow the leader.
 	// Would a companion rather not go there? (Swamp, while an agent leads.)
 	bool shuns_swamp(const Tile_coord& t);
+	bool shuns_field(const Tile_coord& t);
 	// Approach another from offscreen.
 	int approach_another(const Actor* other, bool wait = false);
 	// Get info. about tile to step onto.

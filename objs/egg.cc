@@ -1532,6 +1532,9 @@ bool Field_object::field_effect(Actor* actor) {
 	auto      keep_alive = shared_from_this();
 	bool      del        = false;    // Only delete poison, sleep fields.
 	const int frame      = get_framenum();
+	if (gwin->get_effects()) {
+		gwin->get_effects()->set_blow_cause(get_name());
+	}
 	switch (type) {
 	case poison_field:
 		if (rand() % 2 && !actor->get_flag(Obj_flags::poisoned)) {
@@ -1626,8 +1629,12 @@ void Field_object::hatch(
 	if (obj == nullptr) {
 		return;
 	}
-	if (field_effect(obj->as_actor())) {    // Apply field.
-		remove_this(nullptr);               // Delete sleep/poison if applied.
+	const bool del = field_effect(obj->as_actor());    // Apply field.
+	if (gwin->get_effects()) {
+		gwin->get_effects()->set_blow_cause("");
+	}
+	if (del) {
+		remove_this(nullptr);    // Delete sleep/poison if applied.
 	}
 }
 

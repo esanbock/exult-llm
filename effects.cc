@@ -117,7 +117,7 @@ void Effects_manager::note_blow(Game_object* attacker, Game_object* victim, int 
 	const Tile_coord vt = victim->get_tile();
 	const Tile_coord pt = avatar->get_tile();
 	blows.push_back({++blow_seq, attacker ? attacker->get_name() : "", victim->get_name(), points, result, vt.tx - pt.tx,
-					 vt.ty - pt.ty, vt.tx, vt.ty});
+					 vt.ty - pt.ty, vt.tx, vt.ty, attacker ? "" : blow_cause});
 	if (blows.size() > 80) {
 		blows.pop_front();
 	}

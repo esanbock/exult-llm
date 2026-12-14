@@ -128,6 +128,8 @@ private:
 	Game_object* find_door(const Tile_coord& t);
 
 public:
+	// Caltrops, fire and the like on this tile (absolute), or null.
+	Egg_object* find_field(int tx, int ty) const;
 	friend class Map_chunk;
 	Chunk_cache();
 
@@ -300,6 +302,12 @@ public:
 	// For approaching 'pos' by an object:
 	static Tile_coord find_spot(
 			const Tile_coord& pos, int dist, Game_object* obj, int max_drop = 0, Find_spot_where where = anywhere);
+
+	// What hurts whoever steps on this tile (caltrops, fire...), or null.
+	Egg_object* find_field(int tx, int ty) {
+		setup_cache();
+		return need_cache()->find_field(tx, ty);
+	}
 
 	// Set area within egg's influence.
 	void set_egged(Egg_object* egg, TileRect& tiles, bool add) {

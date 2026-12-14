@@ -585,6 +585,31 @@ bool Chunk_cache::is_blocked(
 }
 
 /*
+ *  What hurts whoever steps on a tile: caltrops, fire, a magic field.
+ */
+
+Egg_object* Chunk_cache::find_field(int tx, int ty) const {
+	const unsigned eggbits = eggs[(ty % c_tiles_per_chunk) * c_tiles_per_chunk + (tx % c_tiles_per_chunk)];
+	if (!eggbits) {
+		return nullptr;
+	}
+	for (size_t i = 0; i < egg_objects.size(); i++) {
+		Egg_object* egg = egg_objects[i];
+		if (!egg || !(eggbits & (1u << std::min<size_t>(i, 15)))) {
+			continue;
+		}
+		const int type = egg->get_info().get_field_type();
+		if (type < 0 || (type == Shape_info::campfire_field && egg->get_framenum() == 0)) {
+			continue;    // No field, or burnt out.
+		}
+		if (egg->get_footprint().has_world_point(tx, ty)) {
+			return egg;
+		}
+	}
+	return nullptr;
+}
+
+/*
  *  Activate nearby eggs.
  */
 
