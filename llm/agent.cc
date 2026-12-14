@@ -2548,6 +2548,43 @@ namespace LLM_agent {
 		}
 		os << ']';
 
+		// What catches the eye anywhere on the screen, however far off and
+		// however much else lies about: a moongate in its ring of stones.
+		os << ",\"sights\":[";
+		if (av) {
+			const Tile_coord   at = av->get_tile();
+			Game_object_vector all;
+			// With the eggs (16): a moongate is kept as one, though it is seen.
+			Game_object::find_nearby(all, at, -1, 22, 128 | 16);
+			int shown = 0;
+			for (Game_object* obj : all) {
+				if (!obj || obj->as_actor()) {
+					continue;
+				}
+				const std::string nm  = obj->get_name();
+				const std::string low = lower(nm);
+				static const char* const striking[]
+						= {"moongate", "black gate", "standing stone", "monolith", "altar",    "shrine",   "statue",   "meteor",
+						   "generator", "campfire",  "tombstone",     "columns",  "pedestal", "guillotine", "stocks", "stone harpie",
+						   "telescope", "sword in a stone", "orrery", "cave door"};
+				const bool strikes = low == "ship" || low == "pillar"
+									 || (low == "cavern" && !gwin->is_in_dungeon())
+									 || std::any_of(std::begin(striking), std::end(striking), [&low](const char* w) {
+											return low.find(w) != std::string::npos;
+										});
+				const Tile_coord ot = obj->get_tile();
+				if (!strikes || std::abs(ot.ty - at.ty) > 15 || ot.tz - at.tz > 9 || at.tz - ot.tz > 9) {
+					continue;
+				}
+				if (++shown > 60) {
+					break;
+				}
+				os << (shown > 1 ? ",{" : "{") << json_str("name", nm) << ',' << json_int("shape", obj->get_shapenum()) << ','
+				   << json_int("dx", ot.tx - at.tx) << ','
+				   << json_int("dy", ot.ty - at.ty) << '}';
+			}
+		}
+		os << ']';
 		// Nearby interactable objects (non-NPC items on screen), by name,
 		// closest first so a busy scene (e.g. a murder scene) leads with its
 		// most relevant items rather than random furniture.
@@ -2620,7 +2657,7 @@ namespace LLM_agent {
 						  || has("potion") || has("wand") || has("sword")
 						  || has("shield") || has("armor") || has("lever")
 						  || has("switch") || has("altar") || has("shrine")
-						  || has("pitchfork") || has("tongs");
+						  || has("pitchfork") || has("tongs") || has("moongate");
 				// Rank 0 = notable, 1 = normal item, 2 = bulk scenery.
 				// What can be picked up is no scenery, solid or not: a cut
 				// pumpkin was hidden by the hundred growing round it.
@@ -2701,7 +2738,7 @@ namespace LLM_agent {
 					if (_lo.find("portcullis") != std::string::npos
 							|| _lo.find("gateway") != std::string::npos
 							|| (_lo.find("gate") != std::string::npos
-								&& _lo.find("gateway") == std::string::npos
+								&& _lo.find("gateway") == std::string::npos && _lo.find("moongate") == std::string::npos
 								&& _lo.find("fence") == std::string::npos)) {
 						os << ',' << json_bool("town_exit", true);
 					}
@@ -4207,7 +4244,9 @@ namespace LLM_agent {
 					}
 				}
 				const Tile_coord ot = obj->get_tile();
-				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+				const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty)
+							  // A loose one before one that is fixed or grows there.
+							  + (obj->is_dragable() ? 0 : 1000);
 				if (best_d < 0 || d < best_d) {
 					best_d = d;
 					best   = obj;

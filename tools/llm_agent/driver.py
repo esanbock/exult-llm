@@ -271,6 +271,12 @@ conversation ends.
   buildings_nearby - buildings, nearest first: id ("goto" takes it), what it looks
               like, size, what and whom you saw inside and when, whether you have
               been in.
+  striking_sights - landmarks anywhere on the screen: moongates, rings of stones,
+              altars, statues, ships, cave mouths..., how they look, and where. The
+              important ones go into "places" by themselves.
+  passed_on_your_walk - people, creatures, landmarks, bodies, chests and loose
+              things you went past on the walk just made and no longer see, with
+              where each was.
   map_open  - you hold a map open; the next action puts it away.
 
 # YOUR MEMORY, AS SHOWN TO YOU (see also the fields under PROTOCOL)
@@ -1971,6 +1977,15 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         view["look_description"] = last_look
     if alert:
         view["alert"] = alert
+    _pb = getattr(kb, "passed_by", None) if kb is not None else None
+    if _pb and _pb[1] and kb.turn_counter - _pb[0] <= 1:
+        view["passed_on_your_walk"] = _pb[1]
+    if kb is not None and state.get("sights"):
+        _si = _sights(state, kb)
+        _remember_sights(_si, kb)
+        if _si:
+            _pp = state.get("player") or {}
+            view["striking_sights"] = [_sight_line(s, _pp.get("tx", 0), _pp.get("ty", 0)) for s in _si[:10]]
     if state.get("recalled") is not None:
         # The full saved dialogue tree the agent asked to recall this turn.
         view["recalled"] = state["recalled"]
@@ -7130,6 +7145,152 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     return {"ok": True, "did": "goto", "tx": at[0], "ty": at[1]}
 
 
+_SIGHT_LOOK = {          # how a thing looks, where its name alone does not say
+    "moongate": "a glowing doorway of light",
+    "standing stone": "tall upright stones",
+    "monolith": "one great upright stone",
+    "cavern": "the rock of a cave: a way in may be near",
+    "ship": "a sailing ship",
+    "campfire": "a fire on the ground",
+}
+_SIGHT_PLACES = ("moongate", "standing stone", "monolith", "meteor", "generator", "black gate",
+                 "altar", "shrine", "sword in a stone", "cavern", "cave door")
+
+
+def _near_known_gate(kb, x: int, y: int) -> bool:
+    return any("moongate" in str(r.get("name", "")).lower()
+               and max(abs(r.get("tx", 0) - x), abs(r.get("ty", 0) - y)) <= 16 for r in kb.places.values())
+
+
+def _sights(state: dict, kb) -> list:
+    """The striking things on the screen, like things near each other as one:
+    [(name, how many, x, y, how it looks)], nearest first. A gate in a ring of
+    stones is told as that."""
+    pp = state.get("player") or {}
+    px, py = pp.get("tx"), pp.get("ty")
+    if px is None:
+        return []
+    groups: list = []
+    for o in sorted(state.get("sights") or [], key=lambda o: max(abs(o["dx"]), abs(o["dy"]))):
+        name, x, y = str(o["name"]).strip(), px + o["dx"], py + o["dy"]
+        if name.lower() == "moongate":
+            name = "blue moongate" if o.get("shape") == 777 else "red moongate"
+        try:
+            b = kb.building_at(x, y)
+            if b is not None and b is not kb.building_at(px, py):
+                continue            # under a roof we are not under
+        except Exception:
+            pass
+        span = 24 if name.lower() == "standing stone" else 10
+        g = next((g for g in groups if g[0].lower() == name.lower()
+                  and max(abs(g[1][0][0] - x), abs(g[1][0][1] - y)) <= span), None)
+        g[1].append((x, y)) if g else groups.append((name, [(x, y)]))
+    stones = [g for g in groups if g[0].lower() == "standing stone"]
+    out = []
+    for name, at in groups:
+        low = name.lower()
+        look = _SIGHT_LOOK.get("moongate" if "moongate" in low else low, "")
+        if low == "standing stone":
+            if _near_known_gate(kb, *at[0]) or any("moongate" in g[0].lower() and max(abs(g[1][0][0] - at[0][0]), abs(g[1][0][1] - at[0][1])) <= 16
+                   for g in groups):
+                continue            # told with the gate they stand round
+            look += ", set in a ring" if len(at) >= 3 else ""
+        x, y = at[0]
+        if "moongate" in low:
+            ring = next((g for g in stones if max(abs(g[1][0][0] - x), abs(g[1][0][1] - y)) <= 16), None)
+            look += ", inside a ring of tall standing stones" if ring else ""
+        out.append((name, len(at), x, y, look))
+    return out
+
+
+def _sight_line(s: tuple, px: int, py: int) -> str:
+    name, n, x, y, look = s
+    return (f"{name}{f' x{n}' if n > 1 else ''} at ({x},{y}), {_compass(x - px, y - py)}"
+            + (f": {look}" if look else ""))
+
+
+def _remember_sights(sights: list, kb) -> None:
+    """Striking landmarks go on the agent's map by themselves, once each."""
+    for k in [k for k, r in kb.places.items() if str(r.get("name", "")).startswith("standing stone (")
+              and _near_known_gate(kb, r.get("tx", 0), r.get("ty", 0))]:
+        del kb.places[k]        # the ring was seen first, then the gate in it
+    for name, n, x, y, look in sights:
+        low = name.lower()
+        if not any(w in low for w in _SIGHT_PLACES) or (low == "standing stone" and n < 3):
+            continue
+        if any(low.split()[-1] in str(r.get("name", "")).lower() and max(abs(r.get("tx", 0) - x), abs(r.get("ty", 0) - y)) <= 24
+               for r in kb.places.values()):
+            continue
+        kb.record_place(f"{name} ({x},{y})", x, y, kind="place", note=look)
+
+
+_FURNISHINGS = ("chair", "table", "door", "bed", "stairs", "light source", "fence", "sign",
+                "post", "window", "desk", "stove", "crops", "winch", "portcullis", "gateway")
+
+
+def _note_passed(st: dict, kb, seen: dict) -> None:
+    """Gather what is in view at this moment of a walk and worth telling: people
+    and creatures, landmarks, bodies, chests, loose things. Not what stands in
+    a building we are not in."""
+    pp = st.get("player") or {}
+    px, py = pp.get("tx"), pp.get("ty")
+    if px is None:
+        return
+    sights = _sights(st, kb)
+    _remember_sights(sights, kb)
+    for s in sights:
+        key = ("sight", s[0].lower(), s[2] // 16, s[3] // 16)
+        if key not in seen or len(s[4]) > len(seen[key][4]):      # the fullest view
+            seen[key] = (s[0] + (f" x{s[1]}" if s[1] > 1 else ""), s[2], s[3], False, s[4])
+    for k, lst in (("who", st.get("nearby")), ("what", st.get("objects"))):
+        for o in lst or []:
+            name = str(o.get("name") or "")
+            low = name.lower()
+            if not name or o.get("in_party"):
+                continue
+            mark = any(w in low for w in ("lever", "switch"))
+            if k == "what" and not mark and (
+                    any(w in low for w in _FURNISHINGS) or "moongate" in low
+                    or (o.get("owned") and not o.get("body")) or o.get("corpse")):
+                continue
+            x, y = px + o.get("dx", 0), py + o.get("dy", 0)
+            # A person who walks along with us is told once, a thing per tile.
+            key = (k, name) if k == "who" and name[:1].isupper() else (k, name, x // 4, y // 4)
+            if key in seen or (k == "who" and sum(1 for s in seen if s[:2] == (k, name)) >= 6):
+                continue
+            try:
+                b = kb.building_at(x, y)
+                if b is not None and b is not kb.building_at(px, py):
+                    continue
+            except Exception:
+                pass
+            seen[key] = (name, x, y, bool(o.get("hostile")), "")
+
+
+def _tell_passed(seen: dict, st: dict, kb) -> None:
+    """Put what a walk went past, and what is no longer in view, before the
+    agent on its next turn; landmarks go on its map."""
+    pp = st.get("player") or {}
+    px, py = pp.get("tx", 0), pp.get("ty", 0)
+    now = {(o.get("name"), px + o.get("dx", 0), py + o.get("dy", 0))
+           for o in (st.get("objects") or []) + (st.get("nearby") or [])}
+    names_now = {n[0] for n in now}
+    spots: dict = {}
+    in_view = {(s[0].lower(), s[2] // 16, s[3] // 16) for s in _sights(st, kb)}
+    told = []
+    for key, (name, x, y, hostile, look) in seen.items():
+        if key[0] == "sight":
+            if key[1:] not in in_view:
+                told.append(f"{name} ({x},{y})" + (f": {look}" if look else ""))
+            continue
+        if (name, x, y) in now or (key[0] == "who" and name in names_now):
+            continue
+        spots.setdefault(name + (" (HOSTILE)" if hostile else ""), []).append((x, y))
+    told += [f"{n}{f' x{len(at)}' if len(at) > 1 else ''} " + " ".join(f"({x},{y})" for x, y in at[:3])
+             for n, at in spots.items()]
+    kb.passed_by = (kb.turn_counter, told[:18])
+
+
 def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     """After a goto starts a walk, poll the game (NO LLM call) until the avatar
     ARRIVES, stops, or times out - so a whole multi-tile journey costs ONE LLM
@@ -7147,6 +7308,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     st = {}
     _reissues, _reissue_xy = 0, None
     _before, _bad = None, None
+    _seen: dict = {}
     for _i in range(_MAX_POLLS):
         _t.sleep(_POLL_DELAY)
         try:
@@ -7156,6 +7318,11 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         p = st.get("player") or {}
         xy = (p.get("tx"), p.get("ty"))
         moving = bool(st.get("moving"))
+        if kb is not None:
+            try:
+                _note_passed(st, kb, _seen)
+            except Exception as _e:
+                print(f"[walk] could not note what we passed: {_e!r}", flush=True)
         # Keep the inspector/overlay lively during the walk.
         if window is not None and getattr(window, "available", False):
             try:
@@ -7204,6 +7371,8 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         else:
             _still = 0
             _last_xy = xy
+    if kb is not None and _seen:
+        _tell_passed(_seen, st, kb)
     # Mark walked tiles as visited so fog-of-war exploration stays accurate.
     try:
         p = (exult.observe().get("player") or {})
