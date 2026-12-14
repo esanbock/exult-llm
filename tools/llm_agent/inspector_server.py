@@ -53,7 +53,8 @@ _TEXT_KEYS = (
     "plan", "tool_stats", "context_dump", "area_map", "answer", "thinking",
 )
 # Panels pushed as structured data (lists/dicts) rendered specially by the client.
-_STRUCT_KEYS = ("topics_tree", "npc_tree", "resolved", "stats_kv", "turn_log", "notes", "guard_stats")
+_STRUCT_KEYS = ("topics_tree", "npc_tree", "resolved", "stats_kv", "turn_log", "notes", "guard_stats",
+                "party_sheets")
 
 
 _ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inspector.env")
@@ -326,6 +327,10 @@ class InspectorServer:
         """Aggregated per-NPC notes/journal for the dedicated Notes panel."""
         self._broadcast("notes", list(notes or []))
 
+    def set_party_sheets(self, sheets: list) -> None:
+        """One page per party member, for the tabs on the stats and inventory boxes."""
+        self._broadcast("party_sheets", list(sheets or []))
+
     def set_guard_stats(self, rows: list) -> None:
         """Per-run guard-firing counts for the dedicated Guard-stats panel."""
         self._broadcast("guard_stats", list(rows or []))
@@ -593,6 +598,10 @@ _INDEX_HTML = r"""<!DOCTYPE html>
            color:var(--muted);padding:5px 10px;border-bottom:1px solid #000;background:var(--panel2);
            cursor:default;display:flex;justify-content:space-between;}
   .card .body{padding:8px 10px;overflow:auto;}
+  .tabs{display:flex;flex-wrap:wrap;gap:4px;padding:6px 10px 0;}
+  .tabs button{font-size:11px;padding:3px 8px;border-radius:4px;border:1px solid #000;
+               background:var(--panel2);color:var(--muted);cursor:pointer;}
+  .tabs button.on{color:var(--fg);border-color:var(--muted);font-weight:600;}
   /* THE TURN - centerpiece */
   #now .body{padding:10px 12px;}
   .now-act{font-size:17px;font-weight:600;color:var(--fg);margin-bottom:2px;}
@@ -681,9 +690,10 @@ _INDEX_HTML = r"""<!DOCTYPE html>
     <div class="card tall"><h2>Open quests</h2><div class="body" id="p-quests"></div></div>
     <div class="card tall"><h2>Resolved quests</h2><div class="body" id="p-resolved"></div></div>
     <div class="card tall"><h2>My notes on people</h2><div class="body" id="p-notes"></div></div>
-    <div class="card tall"><h2>Stats</h2><div class="body" id="p-stats_kv"></div></div>
+    <div class="card tall"><h2>Stats</h2><div class="tabs" id="t-stats" role="tablist"></div><div class="body" id="p-sheet_stats"></div></div>
+    <div class="card tall"><h2>Journal size</h2><div class="body" id="p-stats_kv"></div></div>
     <div class="card tall"><h2>Guard firings (this run)</h2><div class="body" id="p-guard_stats"></div></div>
-    <div class="card tall"><h2>Inventory</h2><div class="body pre" id="p-inventory"></div></div>
+    <div class="card tall"><h2>Inventory</h2><div class="tabs" id="t-inv" role="tablist"></div><div class="body pre" id="p-inventory"></div></div>
   </div>
 
   <!-- FULL WIDTH BELOW: tool stats, then collapsible debug -->
@@ -740,6 +750,21 @@ function renderFeed(entries){
 function renderKV(kv){const box=$("p-stats_kv");box.innerHTML="";const t=document.createElement("table");t.className="kv";
   Object.entries(kv||{}).forEach(([k,v])=>{const tr=document.createElement("tr");
     tr.innerHTML='<td class="k">'+esc(k)+'</td><td>'+esc(v)+'</td>';t.appendChild(tr);});box.appendChild(t);}
+// One tab per party member on both boxes; picking someone in one picks them in the other.
+let sheets=[],shown="Avatar";
+function heldLines(list,pad){const o=[];(list||[]).forEach(x=>{
+  if(typeof x==="string")o.push(pad+"- "+x);else{o.push(pad+"- "+x.bag+":");o.push(...heldLines(x.holds,pad+"    "));}});return o;}
+function renderSheets(list){if(list)sheets=list;if(!sheets.length)return;
+  const s=sheets.find(x=>x.name===shown)||sheets[0];
+  ["t-stats","t-inv"].forEach(id=>{const bar=$(id);bar.innerHTML="";sheets.forEach(x=>{const b=document.createElement("button");
+    b.textContent=x.name;b.setAttribute("role","tab");b.setAttribute("aria-selected",x===s);if(x===s)b.className="on";
+    b.onclick=()=>{shown=x.name;renderSheets();};bar.appendChild(b);});});
+  const box=$("p-sheet_stats");box.innerHTML="";const t=document.createElement("table");t.className="kv";
+  (s.stats||[]).forEach(([k,v])=>{const tr=document.createElement("tr");
+    tr.innerHTML='<td class="k">'+esc(k)+'</td><td>'+esc(v)+'</td>';t.appendChild(tr);});box.appendChild(t);
+  const worn=Object.entries(s.worn||{}).map(([k,v])=>"  "+k+": "+v),held=heldLines(s.carried,"  ");
+  $("p-inventory").textContent="WORN AND WIELDED\n"+(worn.join("\n")||"  (nothing)")
+    +"\n\nCARRIED\n"+(held.join("\n")||(s.has_pack?"  (pack empty)":"  (no backpack)"));}
 function renderList(id,items,fmt){const box=$(id);box.innerHTML="";
   (items||[]).forEach(it=>{const d=document.createElement("div");d.className="child";d.textContent=fmt(it);box.appendChild(d);});}
 function renderNotes(groups){const box=$("p-notes");box.innerHTML="";
@@ -827,6 +852,8 @@ function apply(key,value){
       setText("ctxpct",(p||0)+"%"); setText("ctxlbl",value.label||"");break;}
     case "turn_log": renderNow(value); renderFeed(value); break;
     case "stats_kv": renderKV(value); break;
+    case "party_sheets": renderSheets(value); break;
+    case "inventory": if(!sheets.length)setText("p-inventory",value); break;
     case "notes": renderNotes(value); break;
     case "guard_stats": renderGuards(value); break;
     case "quests_data": renderQuests(value); break;
@@ -859,6 +886,7 @@ function applySnapshot(s){
   apply("turn_window",s.turn_window);
   apply("throttle_ms",s.throttle_ms||0);
   apply("guard_stats",s.guard_stats||[]);
+  apply("party_sheets",s.party_sheets||[]);
 }
 function connect(){
   const es=new EventSource("/events");

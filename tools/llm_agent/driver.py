@@ -714,6 +714,32 @@ def _action_phrase(action) -> str:
     return f"{t} {_n}" if _n else t
 
 
+def _party_sheets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Everybody's page for the inspector's tabs, the Avatar first: the numbers
+    as label/value pairs, what they wear, what they carry."""
+    members = {m.get("name"): m for m in state.get("party_members") or []}
+    player = state.get("player") or {}
+    out = []
+    for i, sh in enumerate(state.get("sheets") or []):
+        st, who = sh.get("stats") or {}, player if i == 0 else members.get(sh.get("name")) or {}
+        rows = [["Level", f"{st.get('level')} ({st.get('experience')} experience)"],
+                ["HP", f"{st.get('hp')}/{st.get('strength')}"],
+                ["Strength", st.get("strength")], ["Dexterity", st.get("dexterity")],
+                ["Intelligence", st.get("intelligence")], ["Combat", st.get("combat")],
+                ["Magic", st.get("magic")], ["Mana", st.get("mana")],
+                ["Training points", st.get("training_points")], ["Food", st.get("food")]]
+        if who.get("fights_with"):
+            rows.append(["Fights with", _weapon(who["fights_with"])])
+        if who.get("fights"):
+            rows.append(["Combat mode", who["fights"]])
+        if i == 0:
+            rows.append(["Gold (party)", player.get("gold")])
+        out.append({"name": "Avatar" if i == 0 else sh.get("name") or "?", "stats": rows,
+                    "worn": sh.get("worn") or {}, "has_pack": bool(sh.get("has_pack")),
+                    "carried": sh.get("carried") or []})
+    return out
+
+
 def _dir_word(dx: int, dy: int) -> str:
     """Compass word for a tile delta (north = -y). '' if on top of it."""
     ns = "north" if dy < 0 else ("south" if dy > 0 else "")
@@ -3269,6 +3295,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                 window.set_inventory(_inv)
             except Exception:
                 pass
+            if hasattr(window, "set_party_sheets"):
+                try:
+                    _pages = _party_sheets(state)
+                    window.set_party_sheets(_pages)
+                    if not _pages:
+                        print("[inspector] the game sent no party pages", flush=True)
+                except Exception as _e:
+                    print(f"[inspector] party tabs failed: {_e!r}", flush=True)
             # Always-visible game status line.
             window.set_gstatus(
                 f"{state.get('time_of_day','?')} (h{state.get('hour','?')})  "
@@ -3287,13 +3321,8 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             # Structured stats: labelled key/value pairs for distinct boxes.
             _resolved = sum(1 for q in kb.quests.values() if q.get("status") == "done")
             _ts = kb.tool_stats or {}
+            # Health, gold and the like are on the party tabs.
             stats_kv = {
-                # Position is already shown in the top game-status row, so it is
-                # intentionally NOT repeated here.
-                "HP": f"{p.get('hp')}/{p.get('max_hp')}",
-                "Gold": p.get("gold"),
-                "Str/Dex/Int": f"{p.get('str')}/{p.get('dex')}/{p.get('int')}",
-                "Food": p.get("food"),
                 "NPCs met": len(kb.npcs),
                 "Places": len(kb.places),
                 "Topics": len(kb.topics),

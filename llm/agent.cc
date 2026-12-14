@@ -1545,6 +1545,94 @@ namespace LLM_agent {
 		return s;
 	}
 
+	// What a container holds, like things together, bags within bags.
+	std::string held_in(Container_game_object* box, int depth = 0) {
+		std::vector<std::pair<std::string, int>> plain;
+		std::string                              bags;
+		Object_iterator                          it(box->get_objects());
+		Game_object*                             obj;
+		while ((obj = it.get_next()) != nullptr) {
+			const std::string nm = obj->get_name();
+			if (nm.empty()) {
+				continue;
+			}
+			Container_game_object* const bag = obj->as_container();
+			if (bag && depth < 4 && bag->get_objects().get_first()) {
+				bags += (bags.empty() ? "" : ",") + ("{" + json_str("bag", nm)) + ",\"holds\":" + held_in(bag, depth + 1) + "}";
+				continue;
+			}
+			auto same = std::find_if(plain.begin(), plain.end(), [&](const auto& e) {
+				return e.first == nm;
+			});
+			if (same != plain.end()) {
+				same->second++;
+			} else {
+				plain.emplace_back(nm, 1);
+			}
+		}
+		std::string out = "[";
+		for (const auto& [nm, n] : plain) {
+			out += (out.size() > 1 ? ",\"" : "\"") + json_escape(nm) + (n > 1 ? " x" + std::to_string(n) : "") + "\"";
+		}
+		return out + (out.size() > 1 && !bags.empty() ? "," : "") + bags + "]";
+	}
+
+	// The page a player opens on anyone in the party: numbers, gear and pack.
+	std::string sheet_of(Actor* who) {
+		static const struct {
+			int         slot;
+			const char* name;
+		} slots[] = {
+				{       head,        "head"},
+				{     amulet,      "amulet"},
+				{   earrings,        "ears"},
+				{      cloak,       "cloak"},
+				{      torso,       "torso"},
+				{      lhand,      "weapon"},
+				{      rhand, "shield/hand"},
+				{     quiver,      "quiver"},
+				{     gloves,      "gloves"},
+				{    lfinger,        "ring"},
+				{    rfinger,  "other ring"},
+				{       belt,        "belt"},
+				{    back_2h,        "back"},
+				{back_shield, "back shield"},
+				{       legs,        "legs"},
+				{       feet,        "feet"},
+				{   backpack,    "backpack"}
+        };
+		std::ostringstream os;
+		os << '{' << json_str("name", person_name(who)) << ",\"stats\":{" << json_int("level", who->get_level()) << ','
+		   << json_int("experience", who->get_property(Actor::exp)) << ',' << json_int("hp", who->get_property(Actor::health)) << ','
+		   << json_int("strength", who->get_property(Actor::strength)) << ','
+		   << json_int("dexterity", who->get_property(Actor::dexterity)) << ','
+		   << json_int("intelligence", who->get_property(Actor::intelligence)) << ','
+		   << json_int("combat", who->get_property(Actor::combat)) << ',' << json_int("magic", who->get_property(Actor::magic))
+		   << ',' << json_int("mana", who->get_property(Actor::mana)) << ','
+		   << json_int("food", who->get_property(Actor::food_level)) << ','
+		   << json_int("training_points", who->get_property(Actor::training)) << "},\"worn\":{";
+		bool        first = true;
+		std::string more;    // A bag in the hand or on the belt holds things too.
+		for (const auto& sl : slots) {
+			Game_object* const it = who->get_readied(sl.slot);
+			if (!it || it->get_name().empty()) {
+				continue;
+			}
+			os << (first ? "" : ",") << json_str(sl.name, it->get_name());
+			first = false;
+			if (Container_game_object* const bag = sl.slot != backpack ? it->as_container() : nullptr) {
+				more += (more.empty() ? "{" : ",{") + json_str("bag", it->get_name()) + ",\"holds\":" + held_in(bag) + "}";
+			}
+		}
+		Game_object* const bp   = who->get_readied(backpack);
+		std::string        held = bp && bp->as_container() ? held_in(bp->as_container()) : "[]";
+		if (!more.empty()) {
+			held.insert(held.size() - 1, (held.size() > 2 ? "," : "") + more);
+		}
+		os << "},\"has_pack\":" << (bp ? "true" : "false") << ",\"carried\":" << held << '}';
+		return os.str();
+	}
+
 	// What someone takes off: into their pack, or into the Avatar's if they have
 	// none. Without one it went straight back into the empty hand.
 	bool stow(Actor* who, Game_object* item) {
@@ -2219,6 +2307,18 @@ namespace LLM_agent {
 			}
 		}
 		os << ']';
+		// Everyone's page, for the web inspector: the agent asks with 'inventory'.
+		{
+			Actor*    all[16];
+			const int n = gwin->get_party(all, 1);
+			os << ",\"sheets\":[";
+			for (int i = 0, k = 0; i < n; ++i) {
+				if (all[i]) {
+					os << (k++ ? "," : "") << sheet_of(all[i]);
+				}
+			}
+			os << ']';
+		}
 		os << ',' << json_bool("map_open", g_llm_map_open);
 		os << ',' << json_bool("viewing", g_llm_view_until != 0);
 		if (g_llm_late_count > 0) {
@@ -3565,50 +3665,7 @@ namespace LLM_agent {
 					}
 					if (!pfirst) { inv << ','; }
 					pfirst = false;
-					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"stats\":{"
-						// Their page of the stats, which a player opens as he does his own.
-						<< json_int("strength", pm->get_property(Actor::strength)) << ','
-						<< json_int("dexterity", pm->get_property(Actor::dexterity)) << ','
-						<< json_int("intelligence", pm->get_property(Actor::intelligence)) << ','
-						<< json_int("combat", pm->get_property(Actor::combat)) << ','
-						<< json_int("magic", pm->get_property(Actor::magic)) << ','
-						<< json_int("experience", pm->get_property(Actor::exp)) << ',' << json_int("level", pm->get_level()) << ','
-						<< json_int("training_points", pm->get_property(Actor::training)) << "},\"worn\":{";
-					bool pwfirst = true;
-					for (const auto& s : slots) {
-						Game_object* it = s.slot != backpack ? pm->get_readied(s.slot) : nullptr;
-						if (it && !it->get_name().empty()) {
-							if (!pwfirst) {
-								inv << ',';
-							}
-							pwfirst = false;
-							inv << '"' << s.name << "\":\"" << json_escape(it->get_name()) << '"';
-						}
-					}
-					inv << "},\"carried\":[";
-					Container_game_object* ppack = pm->get_readied(backpack)
-							? pm->get_readied(backpack)->as_container() : nullptr;
-					bool mfirst = true; int mcount = 0;
-					std::vector<Container_game_object*> pstack;
-					if (ppack) { pstack.push_back(ppack); }
-					while (!pstack.empty() && mcount < 20) {
-						Container_game_object* c = pstack.back();
-						pstack.pop_back();
-						Object_iterator it2(c->get_objects());
-						Game_object* inner2;
-						while ((inner2 = it2.get_next()) != nullptr && mcount < 20) {
-							if (!inner2->get_name().empty()) {
-								if (!mfirst) { inv << ','; }
-								mfirst = false;
-								inv << '"' << json_escape(inner2->get_name()) << '"';
-								++mcount;
-							}
-							if (Container_game_object* ic2 = inner2->as_container()) {
-								pstack.push_back(ic2);
-							}
-						}
-					}
-					inv << "]}";
+					inv << sheet_of(pm);
 				}
 			}
 			inv << "]}";
