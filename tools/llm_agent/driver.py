@@ -3200,6 +3200,11 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
     # with this counter.
     kb.turn_counter = getattr(kb, "turn_counter", 0) + 1
     kb.current_turn = kb.turn_counter
+    if "hour" in state:
+        _undone = kb.note_clock(((state.get("day") or 0) * 24 + state["hour"]) * 60
+                                + int(state.get("minute") or 0))
+        if _undone:
+            print(f"[{step:03d}] {_undone}", flush=True)
     # Fog-of-war: mark the avatar's current cell explored (for the map tool).
     _pp0 = state.get("player") or {}
     if _pp0.get("tx") is not None:

@@ -1456,6 +1456,31 @@ class KnowledgeBase:
     # RAW entries render as far fewer lines.
     ACTION_WINDOW = 600
 
+    def note_clock(self, now: int) -> str:
+        """Date what was just logged by the game's clock (in minutes). When the
+        clock has gone back, an older save was loaded: what was logged after it
+        never happened. Take it out, and leave one line saying so. Returns it."""
+        log = [e for e in self.action_history if isinstance(e, dict)]
+        marks = [e["clock"] for e in log if "clock" in e]
+        line = ""
+        if marks and now < max(marks) - 1:
+            first = next(i for i, e in enumerate(self.action_history)
+                         if isinstance(e, dict) and e.get("clock", -1) > now)
+            undone = self.action_history[first:]
+            worst = [e["text"] for e in undone if isinstance(e, dict)
+                     and ("KILLED" in e.get("text", "") or "KNOCKED OUT" in e.get("text", ""))]
+            line = (f"an earlier save was loaded: the {len(undone)} things you did after it are undone"
+                    + (" - you had gone back because: " + "; ".join(worst[-3:]) if worst else ""))
+            self.action_history = self.action_history[:first]
+            self.action_history.append({"turn": self.turn_counter, "quest": self.current_quest,
+                                        "text": line, "clock": now})
+        for e in reversed(self.action_history):
+            if isinstance(e, dict) and "clock" in e:
+                break
+            if isinstance(e, dict):
+                e["clock"] = now
+        return line
+
     def record_action(self, text: str, turn: int = -1, reason: str = "") -> None:
         if not text:
             return
