@@ -4383,6 +4383,14 @@ namespace LLM_agent {
 			std::string wlow = want;
 			std::transform(wlow.begin(), wlow.end(), wlow.begin(), ::tolower);
 			const Tile_coord   at = av->get_tile();
+			// The spot named for it: without this the nearest one of that name
+			// was taken, and that was the abbey's bulb, not the free one beside.
+			long       want_tx = -1;
+			long       want_ty = -1;
+			const bool placed  = get_int(action_json, "tx", want_tx) && get_int(action_json, "ty", want_ty);
+			const auto off     = [&](const Tile_coord& t) {
+                return std::max(std::abs(t.tx - static_cast<int>(want_tx)), std::abs(t.ty - static_cast<int>(want_ty)));
+			};
 			Game_object_vector objs;
 			Game_object::find_nearby(objs, at, -1, 3, 128);
 			// Gather all containers nearby (bodies, bags, chests).
@@ -4398,9 +4406,24 @@ namespace LLM_agent {
 					}
 				}
 			}
-			// Walk the container tree to find a matching item.
 			Game_object* found = nullptr;
+			if (placed) {
+				Game_object_vector there;
+				Game_object::find_nearby(there, at, -1, 6, 128);
+				for (Game_object* obj : there) {
+					if (obj && !obj->as_actor() && !obj->get_info().is_door() && !obj->as_container()
+						&& off(obj->get_tile()) == 0 && !obj->get_name().empty()
+						&& (wlow.empty() || lower_name(obj).find(wlow) != std::string::npos)) {
+						found = obj;
+						break;
+					}
+				}
+			}
+			// Walk the container tree to find a matching item.
 			for (Container_game_object* root : conts) {
+				if (found) {
+					break;
+				}
 				std::vector<Container_game_object*> stack{root};
 				while (!stack.empty() && !found) {
 					Container_game_object* c = stack.back();
@@ -4457,7 +4480,9 @@ namespace LLM_agent {
 						}
 					}
 					const Tile_coord ot = obj->get_tile();
-					const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty);
+					// One that is free to take before one that is somebody's.
+					const int d = std::abs(ot.tx - at.tx) + std::abs(ot.ty - at.ty)
+								  + (obj->get_flag(Obj_flags::okay_to_take) ? 0 : 1000);
 					if (d < wbest_d) {
 						wbest_d = d;
 						found   = obj;

@@ -103,7 +103,8 @@ SPACE: a 2D tile grid seen from above. Every position is an ABSOLUTE tile
 DOORS AND LOCKS: a closed door is opened with "open", or by a "goto" through it.
   A locked door or chest opens to its own key ("unlock" tries all that you carry)
   or a lockpick ("use" it "on" the door), and some can be broken with "attack".
-CONTAINERS AND BODIES: "open" shows what is inside; "take" takes one thing,
+CONTAINERS AND BODIES: "open" shows what is inside; "take" takes one thing (with
+tx, ty: the one lying there),
   "loot" everything.
 PROPERTY: "owned":true marks somebody's property. Taking it, or using it up where
   it lies, is theft: people who see it call the guards, who arrest or attack you.
@@ -2368,6 +2369,9 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
             and re.fullmatch(r"(book|sign|plaque|document|tombstone|monolith|note|letter|scroll)s?",
                              str(action.get("name") or "").strip().lower())):
         action["type"] = "read"
+    # Only "take" looks at the spot named for a thing.
+    if action.get("type") == "pickup" and action.get("tx") is not None:
+        action["type"] = "take"
     if action.get("type") == "combat" and action.get("on") is not None:
         action["on"] = int(str(action["on"]).strip().lower() in ("true", "1", "on", "yes"))
     # "torch x5" is how a container lists five of them.
