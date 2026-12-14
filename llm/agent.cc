@@ -1588,11 +1588,12 @@ namespace LLM_agent {
 		const int have = av->get_weight() / 10;
 		const int most = av->get_max_weight();
 		const int more = item->get_weight() / 10;
+		const std::string carries = av == Game_window::get_instance()->get_main_actor() ? "you carry " : person_name(av) + " carries ";
 		if (most > 0 && have + more > most) {
-			return "too heavy - you carry " + std::to_string(have) + " of "
+			return "too heavy - " + carries + std::to_string(have) + " of "
 				   + std::to_string(most) + " stones";
 		}
-		return "no room left in your pack or hands (you carry " + std::to_string(have)
+		return "no room left in pack or hands (" + carries + std::to_string(have)
 			   + " of " + std::to_string(most) + " stones)";
 	}
 
@@ -1611,6 +1612,42 @@ namespace LLM_agent {
 	std::string lower(std::string s) {
 		std::transform(s.begin(), s.end(), s.begin(), ::tolower);
 		return s;
+	}
+
+	bool is_locked_box(Game_object* obj) {
+		return obj && obj->as_container() && lower(obj->get_name()).find("locked") != std::string::npos;
+	}
+
+	// All that a hand can reach in there: into bags and chests within it, but
+	// not through the lid of a locked one.
+	void within_reach_in(Container_game_object* box, Game_object_vector& out) {
+		Object_iterator it(box->get_objects());
+		Game_object*    obj;
+		while ((obj = it.get_next()) != nullptr) {
+			out.push_back(obj);
+			if (Container_game_object* const bag = obj->as_container(); bag && !is_locked_box(obj)) {
+				within_reach_in(bag, out);
+			}
+		}
+	}
+
+	// "chest (holding: 3 gold coins, a key)", for a list of what lies in a body.
+	std::string told_with_contents(Game_object* obj, int depth = 0) {
+		std::string name = obj->get_name();
+		Container_game_object* const bag = obj->as_container();
+		if (!bag || depth > 3) {
+			return name;
+		}
+		if (is_locked_box(obj)) {
+			return name + " (shut: unlock it, or take it out and break it with attack)";
+		}
+		std::string     in;
+		Object_iterator it(bag->get_objects());
+		Game_object*    thing;
+		while ((thing = it.get_next()) != nullptr) {
+			in += (in.empty() ? "" : ", ") + told_with_contents(thing, depth + 1);
+		}
+		return name + (in.empty() ? " (empty)" : " (holding: " + in + ")");
 	}
 
 	// What a container holds, like things together, bags within bags.
@@ -2160,6 +2197,23 @@ namespace LLM_agent {
 
 	bool with_us(Actor* av, Actor* who) {
 		return who->get_tile().distance_2d(av->get_tile()) <= 16;
+	}
+
+	// Into whose pack: "to" a companion in reach, or the Avatar's own. A player
+	// drags a thing onto anyone's picture. Null, with a reason, when it cannot be.
+	Actor* pack_for(Game_window* gwin, Actor* av, const std::string& action_json, std::string& why) {
+		std::string to;
+		if (!get_string(action_json, "to", to) || to.empty() || lower(to) == "me" || lower(to) == "avatar") {
+			return av;
+		}
+		Actor* const who = companion(gwin, lower(to));
+		if (!who) {
+			why = "no companion called '" + to + "'";
+		} else if (!with_us(av, who)) {
+			why = person_name(who) + " is too far away";
+			return nullptr;
+		}
+		return who;
 	}
 
 	// "you are not carrying a hammer", and who is.
@@ -4144,33 +4198,47 @@ namespace LLM_agent {
 						     "lockpick on it.\",\"locked\":true}";
 				}
 			}
+			std::string  why;
+			Actor* const taker = pack_for(gwin, av, action_json, why);
+			if (!taker) {
+				return "{\"ok\":false,\"error\":\"" + json_escape(why) + "\"}";
+			}
 			best->activate();    // ensure it's open
 			Container_game_object* cont = best->as_container();
+			std::string left;        // what stays, and why: two suits of plate
+			std::string why_left;    // were left on their dead without a word.
 			std::string took;
 			int         took_n = 0;
 			if (cont) {
+				// Bags and chests in there are emptied too, unless locked.
 				Game_object_vector contents;
-				cont->get_objects(contents, c_any_shapenum, c_any_qual, c_any_framenum);
+				within_reach_in(cont, contents);
 				for (Game_object* it : contents) {
 					if (!it) { continue; }
 					const std::string inm = it->get_name();
 					Game_object_shared keep;
 					it->remove_this(&keep);
-					if (put_in_pack(av, it)) {
+					if (put_in_pack(taker, it)) {
 						if (took_n < 12) {
 							if (took_n) { took += ", "; }
 							took += inm;
 						}
 						++took_n;
 					} else {
+						if (why_left.empty()) {
+							why_left = why_not_carried(taker, it);
+						}
+						left += (left.empty() ? "" : ", ") + inm;
 						cont->add(it, true);
 					}
 				}
 			}
-			if (took_n > 0) {
+			if (took_n > 0 || !left.empty()) {
 				return "{\"ok\":true,\"did\":\"loot\",\"target\":\""
 					   + json_escape(nm) + "\",\"looted\":\"" + json_escape(took)
-					   + "\",\"count\":" + std::to_string(took_n) + "}";
+					   + "\",\"count\":" + std::to_string(took_n)
+					   + (taker == av ? "" : "," + json_str("to", person_name(taker)))
+					   + (left.empty() ? "" : "," + json_str("left", left) + "," + json_str("why_left", why_left)) + "}";
 			}
 			return "{\"ok\":true,\"did\":\"loot\",\"target\":\""
 				   + json_escape(nm) + "\",\"looted\":\"\",\"empty\":true}";
@@ -4447,7 +4515,7 @@ namespace LLM_agent {
 				// Avatar's own pack, reported success, and left the key on
 				// the floor where it lay.
 				if (obj && !obj->as_actor()) {
-					if (Container_game_object* c = obj->as_container()) {
+					if (Container_game_object* c = obj->as_container(); c && !is_locked_box(obj)) {
 						conts.push_back(c);
 					}
 				}
@@ -4488,7 +4556,7 @@ namespace LLM_agent {
 							found = inner;
 							break;
 						}
-						if (Container_game_object* ic = inner->as_container()) {
+						if (Container_game_object* ic = inner->as_container(); ic && !is_locked_box(inner)) {
 							stack.push_back(ic);
 						}
 					}
@@ -4631,11 +4699,16 @@ namespace LLM_agent {
 			// they belong to someone). Report it so the agent can weigh the
 			// consequence - we do NOT block it (consequences, not prohibitions).
 			const bool stolen = !found->get_flag(Obj_flags::okay_to_take);
+			std::string  why;
+			Actor* const taker = pack_for(gwin, av, action_json, why);
+			if (!taker) {
+				return "{\"ok\":false,\"error\":\"" + json_escape(why) + "\"}";
+			}
 			Game_object_shared keep;
 			found->remove_this(&keep);
-			if (put_in_pack(av, found)) {
+			if (put_in_pack(taker, found)) {
 				std::string r = "{\"ok\":true,\"did\":\"take\",\"item\":\""
-								+ json_escape(nm) + "\"";
+								+ json_escape(nm) + "\"" + (taker == av ? "" : "," + json_str("to", person_name(taker)));
 				if (stolen) {
 					r += ",\"stolen\":true,\"owned\":true";
 					r += ",\"warning\":\"You TOOK someone's property (it was not "
@@ -4652,7 +4725,7 @@ namespace LLM_agent {
 			found->set_invalid();
 			found->move(at.tx, at.ty, at.tz);
 			return "{\"ok\":false,\"error\":\"could not carry '" + json_escape(nm) + "': "
-				   + why_not_carried(av, found) + "\"}";
+				   + why_not_carried(taker, found) + "\"}";
 		}
 
 		if (type == "drop" || type == "unequip") {
@@ -5202,13 +5275,12 @@ namespace LLM_agent {
 			int n = 0;
 			std::vector<std::pair<std::string, int>> kinds;
 			if (Container_game_object* cont = best->as_container()) {
-				Game_object_vector contents;
-				cont->get_objects(contents, c_any_shapenum, c_any_qual, c_any_framenum);
-				for (Game_object* it : contents) {
-					if (!it) { continue; }
+				Game_object*    it;
+				Object_iterator next(cont->get_objects());
+				while ((it = next.get_next()) != nullptr) {
 					// Same things counted together, in the order found: the
 					// ship's hold has 35 things of a dozen kinds.
-					const std::string name = it->get_name();
+					const std::string name = told_with_contents(it);
 					const auto same = std::find_if(kinds.begin(), kinds.end(), [&name](const auto& k) {
 						return k.first == name;
 					});

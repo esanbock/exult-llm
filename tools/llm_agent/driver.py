@@ -104,8 +104,8 @@ DOORS AND LOCKS: a closed door is opened with "open", or by a "goto" through it.
   A locked door or chest opens to its own key ("unlock" tries all that you carry)
   or a lockpick ("use" it "on" the door), and some can be broken with "attack".
 CONTAINERS AND BODIES: "open" shows what is inside; "take" takes one thing (with
-tx, ty: the one lying there),
-  "loot" everything.
+  tx, ty: the one lying there), "loot" everything. Either goes into a companion's
+  pack with "to": "<name>"; each of you can carry only so much.
 PROPERTY: "owned":true marks somebody's property. Taking it, or using it up where
   it lies, is theft: people who see it call the guards, who arrest or attack you.
 TRADE: buying and selling are done by talking to a vendor, through the topics
@@ -6477,8 +6477,14 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             if _ok:
                 looted_str = result.get("looted") if isinstance(result, dict) else None
                 took_n = result.get("count") if isinstance(result, dict) else None
+                _left = result.get("left") if isinstance(result, dict) else None
                 is_empty = result.get("empty") if isinstance(result, dict) else None
-                if took_n:
+                if _left:
+                    outcome = (f" -> looted {looted_str or 'nothing'}; LEFT BEHIND: {_left}"
+                               f" ({result.get('why_left')})")
+                    session["last_bump"] = (f"LEFT BEHIND in it: {_left} ({result.get('why_left')}). "
+                                            '"to": "<companion>" puts things into another pack.')
+                elif took_n:
                     outcome = f" -> LOOTED ALL: {looted_str} ({took_n})"
                     pp = state.get("player") or {}
                     session.setdefault("looted_spots", set()).add(
