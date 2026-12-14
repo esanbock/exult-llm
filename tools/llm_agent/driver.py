@@ -7149,7 +7149,7 @@ _SIGHT_LOOK = {          # how a thing looks, where its name alone does not say
     "moongate": "a glowing doorway of light",
     "standing stone": "tall upright stones",
     "monolith": "one great upright stone",
-    "cavern": "the rock of a cave: a way in may be near",
+    "cavern": "a cave mouth",
     "ship": "a sailing ship",
     "campfire": "a fire on the ground",
 }
@@ -7171,8 +7171,16 @@ def _sights(state: dict, kb) -> list:
     if px is None:
         return []
     groups: list = []
+    reach = None
     for o in sorted(state.get("sights") or [], key=lambda o: max(abs(o["dx"]), abs(o["dy"]))):
         name, x, y = str(o["name"]).strip(), px + o["dx"], py + o["dy"]
+        if name.lower() == "cavern":
+            # The rock of a cave lies inside the mountain, where nobody sees it;
+            # only what we could walk right up to shows from outside.
+            if reach is None:
+                reach = _reachable_offsets(state) or set()
+            if not any((o["dx"] + i, o["dy"] + j) in reach for i in range(-2, 3) for j in range(-2, 3)):
+                continue
         if name.lower() == "moongate":
             name = "blue moongate" if o.get("shape") == 777 else "red moongate"
         try:
@@ -7181,7 +7189,7 @@ def _sights(state: dict, kb) -> list:
                 continue            # under a roof we are not under
         except Exception:
             pass
-        span = 24 if name.lower() == "standing stone" else 10
+        span = {"standing stone": 24, "cavern": 44}.get(name.lower(), 10)
         g = next((g for g in groups if g[0].lower() == name.lower()
                   and max(abs(g[1][0][0] - x), abs(g[1][0][1] - y)) <= span), None)
         g[1].append((x, y)) if g else groups.append((name, [(x, y)]))
@@ -7211,7 +7219,8 @@ def _sight_line(s: tuple, px: int, py: int) -> str:
 
 def _remember_sights(sights: list, kb) -> None:
     """Striking landmarks go on the agent's map by themselves, once each."""
-    for k in [k for k, r in kb.places.items() if str(r.get("name", "")).startswith("standing stone (")
+    for k in [k for k, r in kb.places.items() if str(r.get("note")) == "the rock of a cave: a way in may be near"
+              or str(r.get("name", "")).startswith("standing stone (")
               and _near_known_gate(kb, r.get("tx", 0), r.get("ty", 0))]:
         del kb.places[k]        # the ring was seen first, then the gate in it
     for name, n, x, y, look in sights:
@@ -7251,6 +7260,7 @@ def _note_passed(st: dict, kb, seen: dict) -> None:
             mark = any(w in low for w in ("lever", "switch"))
             if k == "what" and not mark and (
                     any(w in low for w in _FURNISHINGS) or "moongate" in low
+                    or any(low in s[0].lower() for s in sights)
                     or (o.get("owned") and not o.get("body")) or o.get("corpse")):
                 continue
             x, y = px + o.get("dx", 0), py + o.get("dy", 0)
