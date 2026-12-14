@@ -160,7 +160,8 @@ public:
  *  Pathfinding for monsters, who may be bigger than 1x1:
  */
 class Monster_pathfinder_client : public Fast_pathfinder_client {
-	int intelligence;    // NPC's intelligence.
+	int    intelligence;    // NPC's intelligence.
+	Actor* walker;          // Who walks: the agent's party shuns swamps.
 public:
 	Monster_pathfinder_client(Actor* npc, const Tile_coord& dest, int dist);
 	// For combat:

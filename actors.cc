@@ -1506,7 +1506,10 @@ void Actor::follow(const Actor* leader) {
 
 bool Actor::shuns_swamp(const Tile_coord& t) {
 #ifdef USE_LLM_AGENT
-	if (party_id < 0 || t.tz != 0 || !LLM_agent::Agent_server_running()) {
+	// The Avatar too, in a fight: charging a foe across it led everyone in.
+	extern bool g_may_wade;
+	const bool  charging = this == gwin->get_main_actor() && gwin->in_combat() && !g_may_wade;
+	if ((party_id < 0 && !charging) || t.tz != 0 || !LLM_agent::Agent_server_running()) {
 		return false;
 	}
 	const auto swamp = [this](Actor* who, const Tile_coord& at) {
@@ -5341,6 +5344,13 @@ bool Npc_actor::step(
 			}
 			return false;    // Done.
 		}
+	}
+	if (poison && !force && shuns_swamp(t)) {    // Some moves follow no path.
+		if (schedule) {
+			schedule->set_blocked(t);
+		}
+		stop();
+		return false;
 	}
 	if (poison && t.tz == 0) {
 		Actor::set_flag(static_cast<int>(Obj_flags::poisoned));

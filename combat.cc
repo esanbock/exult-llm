@@ -930,6 +930,11 @@ void Combat_schedule::approach_foe(bool for_projectile    // Want to attack with
 			const int        diry  = topos.ty > pos.ty ? 2 : (topos.ty < pos.ty ? -2 : (rand() % 3 - 1));
 			pos.tx += dirx * (1 + rand() % 4);
 			pos.ty += diry * (1 + rand() % 4);
+			if (npc->shuns_swamp(pos)) {    // Let the foe come to dry land.
+				npc->start(400, 400);
+				failures++;
+				return;
+			}
 			npc->walk_to_tile(pos, 2 * gwin->get_std_delay(), 500 + rand() % 500);
 			failures++;
 			return;

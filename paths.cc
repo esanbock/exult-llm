@@ -721,7 +721,7 @@ bool Fast_pathfinder_client::is_straight_path(Game_object* from, Game_object* to
 Monster_pathfinder_client::Monster_pathfinder_client(
 		Actor*            npc,    // 'Monster'.
 		const Tile_coord& dest, int dist)
-		: Fast_pathfinder_client(npc, dest, dist, npc->get_type_flags()), intelligence(npc->get_property(Actor::intelligence)) {}
+		: Fast_pathfinder_client(npc, dest, dist, npc->get_type_flags()), intelligence(npc->get_property(Actor::intelligence)), walker(npc) {}
 
 /*
  *  Create client for combat pathfinding.
@@ -732,7 +732,7 @@ Monster_pathfinder_client::Monster_pathfinder_client(
 		int          reach,    // Weapon reach in tiles.
 		Game_object* opponent)
 		: Fast_pathfinder_client(attacker, opponent, reach, attacker->get_type_flags()),
-		  intelligence(attacker->get_property(Actor::intelligence)) {}
+		  intelligence(attacker->get_property(Actor::intelligence)), walker(attacker) {}
 
 /*
  *  Figure when to give up.
@@ -770,6 +770,6 @@ int Monster_pathfinder_client::get_step_cost(
 	if (Map_chunk::is_blocked(get_axtiles(), get_aytiles(), get_aztiles(), from, to, get_move_flags())) {
 		return -1;
 	} else {
-		return 1;
+		return walker->shuns_swamp(to) ? -1 : 1;
 	}
 }
