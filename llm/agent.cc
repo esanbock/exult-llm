@@ -2280,6 +2280,12 @@ namespace LLM_agent {
 		// into a building. Lets the agent tell inside a building from just
 		// outside its door.
 		os << ',' << json_bool("indoors", gwin->is_main_actor_inside());
+		// The Avatar's own standing order for a fight: left on "flee" after a
+		// fight from afar, every later attack ran from its target, and
+		// nothing on view said why.
+		if (av) {
+			os << ',' << json_str("fights", attack_mode_name(av->get_attack_mode()));
+		}
 		// The party, wherever they are: companions drop out of "nearby" when
 		// they lag behind or get stuck, and the agent then thinks it is alone.
 		os << ",\"party_members\":[";
@@ -3564,6 +3570,10 @@ namespace LLM_agent {
 			const std::string tnm = person_name(best);
 			// Target it and ensure combat mode is engaged so we actually fight.
 			av->set_target(best, true);
+			if (av->get_attack_mode() == Actor::flee) {
+				return "{\"ok\":false,\"error\":\"your own combat mode is 'flee': you would run from the " + json_escape(tnm)
+					   + ". Set it first: set_combat_mode with who=me\"}";
+			}
 			if (!gwin->in_combat()) {
 				ActionCombat(nullptr);
 			}

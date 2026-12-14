@@ -736,8 +736,8 @@ def _party_sheets(state: Dict[str, Any]) -> List[Dict[str, Any]]:
                 ["Training points", st.get("training_points")], ["Food", st.get("food")]]
         if who.get("fights_with"):
             rows.append(["Fights with", _weapon(who["fights_with"])])
-        if who.get("fights"):
-            rows.append(["Combat mode", who["fights"]])
+        if who.get("fights") or (i == 0 and state.get("fights")):
+            rows.append(["Combat mode", who.get("fights") or state["fights"]])
         if i == 0:
             rows.append(["Gold (party)", player.get("gold")])
         out.append({"name": "Avatar" if i == 0 else sh.get("name") or "?", "stats": rows,
@@ -1461,6 +1461,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
             "worn": p.get("worn") or {},
             "carrying": _tally(p.get("carrying") or []),
             **({"fights_with": _weapon(p["fights_with"])} if p.get("fights_with") else {}),
+            **({"your_combat_mode": state["fights"]} if state.get("fights") not in (None, "", "nearest") else {}),
             **({"mana": p.get("mana"), "spells": _spell_list(p["spells"])} if p.get("spells") else {}),
             **({"stats": dict(p["stats"], note=(
                 "training_points are what a trainer spends (with his fee) to raise "
