@@ -5527,6 +5527,9 @@ namespace LLM_agent {
 				return "{\"ok\":false,\"error\":\"say WHICH item to give: "
 					   "{\\\"item\\\":\\\"<name>\\\",\\\"to\\\":\\\"<npc>\\\"}\"}";
 			}
+			// Only so many of a pile, as with the slider.
+			long some = 0;
+			get_int(action_json, "count", some);
 			// From a companion's things instead of the Avatar's own.
 			string from;
 			Actor* giver = av;
@@ -5548,6 +5551,19 @@ namespace LLM_agent {
 				if (!taker) {
 					return "{\"ok\":false,\"error\":\"a companion's things can only go to you or another "
 						   "companion - take it yourself first (to: me)\"}";
+				}
+				if (some > 0 && some < thing->get_quantity()) {
+					Game_object_shared part
+							= gwin->get_map()->create_ireg_object(thing->get_shapenum(), thing->get_framenum());
+					part->set_flag(Obj_flags::okay_to_take);
+					part->modify_quantity(static_cast<int>(some) - 1);    // Also picks its look.
+					const std::string pnm = part->get_name();
+					if (!put_in_pack(taker, part.get())) {
+						return "{\"ok\":false,\"error\":\"no room for it\"}";
+					}
+					thing->modify_quantity(-static_cast<int>(some));
+					return "{\"ok\":true,\"did\":\"give\"," + json_str("item", pnm) + "," + json_str("from", person_name(giver))
+						   + "," + json_str("to", taker == av ? "you" : person_name(taker)) + "}";
 				}
 				const std::string  tname = thing->get_name();
 				Game_object_shared keep;
@@ -5621,6 +5637,20 @@ namespace LLM_agent {
 			}
 			const std::string inm = item->get_name();
 			const std::string tnm = person_name(npc);
+			if (npc->get_party_id() >= 0) {
+				if (some > 0 && some < item->get_quantity()) {
+					Game_object_shared part
+							= gwin->get_map()->create_ireg_object(item->get_shapenum(), item->get_framenum());
+					part->set_flag(Obj_flags::okay_to_take);
+					part->modify_quantity(static_cast<int>(some) - 1);    // Also picks its look.
+					const std::string pnm = part->get_name();
+					if (!put_in_pack(npc, part.get())) {
+						return "{\"ok\":false,\"error\":\"no room for it\"}";
+					}
+					item->modify_quantity(-static_cast<int>(some));
+					return "{\"ok\":true,\"did\":\"give\"," + json_str("item", pnm) + "," + json_str("to", tnm) + "}";
+				}
+			}
 			// Trigger the item's usecode with the NPC as the intercepted target
 			// (this is how a gift/hand-over fires quest logic), then transfer it.
 			Usecode_machine* uc = gwin->get_usecode();

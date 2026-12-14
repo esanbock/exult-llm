@@ -341,6 +341,7 @@ conversation ends.
   give    - Hand an item to a person near you. params: {"item":"<item>",
             "to":"<name>"}. "from":"<companion>" hands over something THEY carry
             or wield, to you ("to":"me") or to another companion.
+            "count":N = only that many of a pile (within the party).
   inventory - What you wear and carry, and the same for each companion under
             "party": {name, worn, carried}. params: none.
   equip   - Wear or wield an item. params: {"name":"<item>"}; optional
