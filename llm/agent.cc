@@ -2288,10 +2288,12 @@ namespace LLM_agent {
 			int  count = 0;
 			// Where one can walk from here, worked out when the first foe is told
 			// of: one behind rock is no threat, however near it looks.
-			std::set<std::pair<int, int>> walkable;
-			const auto                    way_to = [&](Actor* who) {
+			// Each by its own way of moving: a drake flies where we cannot walk.
+			std::map<int, std::set<std::pair<int, int>>> ways;
+			const auto                                   way_to = [&](Actor* who) {
                 constexpr int reach = 30;
-                const int     flags = av->get_type_flags();
+                const int     flags = who->get_type_flags();
+                auto&         walkable = ways[flags];
                 if (walkable.empty()) {
                     std::deque<Tile_coord> queue{at};
                     walkable.emplace(0, 0);
