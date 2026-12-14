@@ -1666,6 +1666,30 @@ namespace LLM_agent {
 		return partial;
 	}
 
+	// Things that do not pile up, like mutton, go over one by one until as many
+	// have gone as were asked for. Says how many went, when more than one was.
+	std::string more_of(Actor* from, Actor* to, const std::string& name, const std::string& wanted, long asked) {
+		if (asked <= 1 || std::isdigit(static_cast<unsigned char>(name[0]))) {    // A pile went whole.
+			return "";
+		}
+		long gone = 1;
+		while (gone < asked) {
+			Game_object* const next = carried_item(from, wanted);
+			if (!next || next->get_name() != name) {
+				break;
+			}
+			Game_object_shared keep;
+			next->remove_this(&keep);
+			if (!put_in_pack(to, next)) {
+				from->add(next, true);
+				break;
+			}
+			++gone;
+		}
+		return "," + json_int("count", static_cast<int>(gone));
+	}
+
+
 	// The companion (not the Avatar) whose name contains this.
 	Actor* companion(Game_window* gwin, const std::string& wanted) {
 		Actor*    list[16];
@@ -5591,6 +5615,14 @@ namespace LLM_agent {
 					seen += "," + json_bool("someone_elses", true);
 				}
 			}
+			// A chest or bag that came open shows what it holds, as with "open".
+			{
+				const Game_object_shared now = still.lock();
+				Container_game_object*   box = now ? now->as_container() : nullptr;
+				if (box && gwin->get_gump_man()->find_gump(box)) {
+					seen += ",\"contents\":" + held_in(box, 4);
+				}
+			}
 			// Not consumed (the item never asked for a click): clear it so it
 			// can't answer some later, unrelated click.
 			if (ucm && ucm->get_intercept_click_on_item() == target) {
@@ -5666,8 +5698,8 @@ namespace LLM_agent {
 					giver->add(thing, true);
 					return "{\"ok\":false,\"error\":\"no room for it\"}";
 				}
-				return "{\"ok\":true,\"did\":\"give\"," + json_str("item", tname) + "," + json_str("from", person_name(giver))
-					   + "," + json_str("to", taker == av ? "you" : person_name(taker)) + "}";
+				return "{\"ok\":true,\"did\":\"give\"," + json_str("item", tname) + more_of(giver, taker, tname, ilow, some) + ","
+					   + json_str("from", person_name(giver)) + "," + json_str("to", taker == av ? "you" : person_name(taker)) + "}";
 			}
 			// Find the recipient (nearest matching person within reach). Party
 			// members ARE valid targets now - "give bread to Iolo" transfers the
@@ -5772,6 +5804,7 @@ namespace LLM_agent {
 				npc->add(item, false, true);
 			}
 			return "{\"ok\":true,\"did\":\"give\"," + json_str("item", inm)
+				   + (npc->get_party_id() >= 0 ? more_of(av, npc, inm, ilow, some) : "")
 				   + "," + json_str("to", tnm) + "}";
 		}
 
