@@ -3557,7 +3557,15 @@ namespace LLM_agent {
 					}
 					if (!pfirst) { inv << ','; }
 					pfirst = false;
-					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"worn\":{";
+					inv << "{\"name\":\"" << json_escape(person_name(pm)) << "\",\"stats\":{"
+						// Their page of the stats, which a player opens as he does his own.
+						<< json_int("strength", pm->get_property(Actor::strength)) << ','
+						<< json_int("dexterity", pm->get_property(Actor::dexterity)) << ','
+						<< json_int("intelligence", pm->get_property(Actor::intelligence)) << ','
+						<< json_int("combat", pm->get_property(Actor::combat)) << ','
+						<< json_int("magic", pm->get_property(Actor::magic)) << ','
+						<< json_int("level", pm->get_level()) << ','
+						<< json_int("training_points", pm->get_property(Actor::training)) << "},\"worn\":{";
 					bool pwfirst = true;
 					for (const auto& s : slots) {
 						Game_object* it = s.slot != backpack ? pm->get_readied(s.slot) : nullptr;

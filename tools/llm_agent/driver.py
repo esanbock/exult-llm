@@ -343,7 +343,8 @@ conversation ends.
             or wield, to you ("to":"me") or to another companion.
             "count":N = only that many of a pile (within the party).
   inventory - What you wear and carry, and the same for each companion under
-            "party": {name, worn, carried}. params: none.
+            "party": {name, stats (with training_points left), worn, carried}.
+            params: none.
   equip   - Wear or wield an item. params: {"name":"<item>"}; optional
             "who":"<companion>" = they wear it, not you.
   unequip - Take a worn item off, into the pack. params as for equip.
