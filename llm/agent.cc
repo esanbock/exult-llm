@@ -1545,6 +1545,13 @@ namespace LLM_agent {
 		return s;
 	}
 
+	// What someone takes off: into their pack, or into the Avatar's if they have
+	// none. Without one it went straight back into the empty hand.
+	bool stow(Actor* who, Game_object* item) {
+		Actor* const lead = Game_window::get_instance()->get_main_actor();
+		return put_in_pack(who->get_readied(backpack) ? who : lead, item);
+	}
+
 	// Something this person wears, wields or carries, bags included. An exact
 	// name wins over a partial one.
 	Game_object* carried_item(Actor* who, const std::string& wanted) {
@@ -3650,10 +3657,12 @@ namespace LLM_agent {
 			}
 			std::string wlow = want;
 			std::transform(wlow.begin(), wlow.end(), wlow.begin(), ::tolower);
+			// An exact name first: "bow" is not the triple crossbow.
+			bool exact   = true;
 			auto matches = [&](Game_object* o) {
 				std::string l = o->get_name();
 				std::transform(l.begin(), l.end(), l.begin(), ::tolower);
-				return !l.empty() && l.find(wlow) != std::string::npos;
+				return !l.empty() && (exact ? l == wlow : l.find(wlow) != std::string::npos);
 			};
 			// On whom: the Avatar, or a companion ("who").
 			Actor* const leader = av;
@@ -3687,7 +3696,13 @@ namespace LLM_agent {
 			}
 			Game_object* found = nullptr;
 			std::string  worn_by;    // Someone else has it on: not ours to strip.
-			for (Container_game_object* root : roots) {
+			const size_t nroots = roots.size();
+			for (size_t pass = 0; pass < 2 * nroots; ++pass) {
+				Container_game_object* const root = roots[pass % nroots];
+				exact                             = pass < nroots;
+				if (pass >= nroots && !worn_by.empty()) {
+					break;    // The very thing is there, on someone else.
+				}
 				std::vector<Container_game_object*> stk{root};
 				while (!stk.empty() && !found) {
 					Container_game_object* c = stk.back();
@@ -3735,6 +3750,15 @@ namespace LLM_agent {
 				av->get_prefered_slots(found, best, alt1, alt2);
 				if (best == both_hands) {
 					best = lhand;
+					// A shield is in the way, and the thing went on the belt.
+					if (Game_object* const other = av->get_readied(rhand)) {
+						Game_object_shared other_keep;
+						other->remove_this(&other_keep);
+						if (!stow(av, other)) {
+							other->set_invalid();
+							other->move(at.tx, at.ty, at.tz);
+						}
+					}
 				}
 				if (best >= 0 && best != backpack && best <= ucont) {
 					Game_object*       old = av->get_readied(best);
@@ -3743,7 +3767,7 @@ namespace LLM_agent {
 						old->remove_this(&old_keep);
 					}
 					const bool on = av->add_readied(found, best, false, false);
-					if (old && !(on ? put_in_pack(av, old) : av->add_readied(old, best, true, true))) {
+					if (old && !(on ? stow(av, old) : av->add_readied(old, best, true, true))) {
 						old->set_invalid();
 						old->move(at.tx, at.ty, at.tz);
 					}
@@ -3761,7 +3785,8 @@ namespace LLM_agent {
 			for (int s : try_slots) {
 				if (!av->get_readied(s) && av->add_readied(found, s, false, false)) {
 					return "{\"ok\":true,\"did\":\"equip\",\"item\":\"" + json_escape(nm)
-						   + "\",\"slot\":" + std::to_string(s) + "}";
+						   + "\",\"slot\":" + std::to_string(s)
+						   + (s == belt ? ",\"note\":\"it hangs on the belt, not in hand\"" : "") + "}";
 				}
 			}
 			if (av->add(found, false, true)) {
@@ -4449,9 +4474,12 @@ namespace LLM_agent {
 			found->remove_this(&keep);   // detach (also un-readies if worn)
 			if (type == "unequip") {
 				// Put it back into the pack rather than the ground.
-				if (put_in_pack(holder, found)) {
-					return "{\"ok\":true,\"did\":\"unequip\",\"item\":\""
-						   + json_escape(nm) + "\"}";
+				if (stow(holder, found)) {
+					return "{\"ok\":true,\"did\":\"unequip\",\"item\":\"" + json_escape(nm) + "\""
+						   + (holder != av && !holder->get_readied(backpack)
+									  ? ",\"note\":\"" + json_escape(person_name(holder)) + " has no pack: it is in yours\""
+									  : std::string())
+						   + "}";
 				}
 			}
 			// drop (or unequip fallback if pack is full): place at feet.
