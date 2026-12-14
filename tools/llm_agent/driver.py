@@ -259,8 +259,11 @@ conversation ends.
   number_question - the game asks for a number: the least, the most. "set_number".
   parting_words - the last thing said in the talk that just ended.
   ambient_speech - what people and creatures near you said aloud: {who, said}.
-  nearby    - people and creatures: {name, tx, ty, tz, dir, status, HOSTILE,
+  nearby    - people and creatures: {name, tx, ty, tz, dir, status, HOSTILE or
+              fierce_kind,
               condition}. status: new = you never talked; talked = you have.
+              HOSTILE = it fights or hunts somebody. fierce_kind = of an evil or wild
+              kind, but leaving everybody alone for now: it may turn on you, or not.
               "floor": "above yours" or "below yours", for who is on another.
               condition: sleeping, paralyzed, poisoned, charmed...; a sleeper
               cannot be talked to.
@@ -1178,6 +1181,7 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
                      + (f" (was {_was} away)" if _was is not None and _was != d else "")
                      + (f", attacking {n['attacking']}" if n.get("attacking") else "")
                      + (f", {n['condition']}" if n.get("condition") not in (None, "hostile") else "")
+                     + (", a fierce kind but attacking nobody" if _only_fierce(n) else "")
                      + (", no way between you: rock, wall or water" if n.get("no_way") else ""))
     if _foes:
         state["enemies"] = _foes
@@ -1540,7 +1544,8 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
              "dir": _compass(n.get("dx", 0), n.get("dy", 0)),
              "status": ("talked" if kb and n.get("name")
                         and kb.talk_status(n["name"]) != "new" else "new"),
-             **({"HOSTILE": True} if n.get("hostile") else {}),
+             **({"fierce_kind": "attacking nobody"} if _only_fierce(n)
+                else {"HOSTILE": True} if n.get("hostile") else {}),
              **({"condition": n["condition"]} if n.get("condition") else {})}
             for n in nearby[:near_n] if not n.get("in_party")
         ],
@@ -3160,6 +3165,12 @@ def _explore_far(state: dict, session: dict, wedged: bool) -> dict:
     if len(recent_targets) > 5:
         del recent_targets[0]
     return target
+
+
+def _only_fierce(n: dict) -> bool:
+    """Evil or wild by nature, but not out for anybody now: giant bees at their
+    comb were shot on sight because they bore the same mark as attackers."""
+    return bool(n.get("hostile") and not n.get("attacking") and n.get("condition") != "hostile")
 
 
 def _enemy_near(state: dict) -> bool:
