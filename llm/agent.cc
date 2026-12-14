@@ -1710,8 +1710,11 @@ namespace LLM_agent {
 
 	// Something this person wears, wields or carries, bags included. An exact
 	// name wins over a partial one.
-	Game_object* carried_item(Actor* who, const std::string& wanted) {
+	// With spare_first, what lies in the pack goes before what is worn: "drop
+	// the chain armour" took it off the Avatar's back, the spare one stayed.
+	Game_object* carried_item(Actor* who, const std::string& wanted, bool spare_first = false) {
 		Game_object*                        partial = nullptr;
+		Game_object*                        worn    = nullptr;
 		std::vector<Container_game_object*> todo{who};
 		while (!todo.empty()) {
 			Container_game_object* c = todo.back();
@@ -1720,10 +1723,13 @@ namespace LLM_agent {
 			Game_object*    inner;
 			while ((inner = it.get_next()) != nullptr) {
 				const std::string nm = lower(inner->get_name());
-				if (nm == wanted) {
+				if (spare_first && c == who) {
+					if (!worn && !nm.empty() && nm.find(wanted) != std::string::npos) {
+						worn = inner;
+					}
+				} else if (nm == wanted) {
 					return inner;
-				}
-				if (!partial && !nm.empty() && nm.find(wanted) != std::string::npos) {
+				} else if (!partial && !nm.empty() && nm.find(wanted) != std::string::npos) {
 					partial = inner;
 				}
 				if (Container_game_object* bag = inner->as_container()) {
@@ -1731,7 +1737,7 @@ namespace LLM_agent {
 				}
 			}
 		}
-		return partial;
+		return partial ? partial : worn;
 	}
 
 	// Things that do not pile up, like mutton, go over one by one until as many
@@ -2282,7 +2288,8 @@ namespace LLM_agent {
 					{head, "head"}, {torso, "torso"}, {legs, "legs"},
 					{feet, "feet"}, {lhand, "weapon"}, {rhand, "otherhand"},
 					{belt, "belt"}, {amulet, "amulet"}, {cloak, "cloak"},
-					{gloves, "gloves"}, {lfinger, "ring"}};
+					{gloves, "gloves"}, {lfinger, "ring"}, {quiver, "quiver"},
+					{back_2h, "back"}, {back_shield, "back"}, {earrings, "earrings"}};
 				os << ',' << "\"worn\":{";
 				bool wf = true;
 				for (const auto& s : _slots) {
@@ -4111,10 +4118,10 @@ namespace LLM_agent {
 				if (!info.is_body_shape() && !is_container && !is_dead_actor) {
 					continue;
 				}
-				if (!wlow.empty()) {
-					std::string nlow = obj->get_name();
-					std::transform(nlow.begin(), nlow.end(), nlow.begin(), ::tolower);
-					if (nlow.find(wlow) == std::string::npos) { continue; }
+				// By its name, or as the state calls it: "fighter body".
+				if (!wlow.empty() && lower(obj->get_name()).find(wlow) == std::string::npos
+					&& lower(agent_obj_name(obj)).find(wlow) == std::string::npos) {
+					continue;
 				}
 				const Tile_coord ot = obj->get_tile();
 				if (have_xy && (std::abs(ot.tx - (int)wtx) + std::abs(ot.ty - (int)wty) > 2)) {
@@ -4675,7 +4682,7 @@ namespace LLM_agent {
 						   + " is too far away\"}";
 				}
 			}
-			Game_object* found = carried_item(holder, wlow);
+			Game_object* found = carried_item(holder, wlow, type == "drop");
 			if (!found) {
 				if (holder != av) {
 					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(holder)) + " is not carrying '"
@@ -4825,9 +4832,8 @@ namespace LLM_agent {
 							if (!obj || obj->as_actor() || obj->get_name().empty()) {
 								continue;
 							}
-							std::string nlow = obj->get_name();
-							std::transform(nlow.begin(), nlow.end(), nlow.begin(), ::tolower);
-							if (nlow.find(wlow) == std::string::npos) {
+							if (lower(obj->get_name()).find(wlow) == std::string::npos
+								&& lower(agent_obj_name(obj)).find(wlow) == std::string::npos) {
 								continue;
 							}
 							const Tile_coord ot = obj->get_tile();
@@ -5602,6 +5608,7 @@ namespace LLM_agent {
 				if (pack) {
 					roots.emplace_back(pack, nullptr);
 				}
+				roots.emplace_back(av, nullptr);    // a bedroll on the back
 				{
 					Actor*    party[9];
 					const int cnt = gwin->get_party(party, 0);
@@ -5856,7 +5863,7 @@ namespace LLM_agent {
 					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(giver))
 						   + " is too far away\"}";
 				}
-				Game_object* thing = carried_item(giver, ilow);
+				Game_object* thing = carried_item(giver, ilow, true);
 				if (!thing) {
 					return "{\"ok\":false,\"error\":\"" + json_escape(person_name(giver)) + " is not carrying '"
 						   + json_escape(ilow) + "'\"}";
@@ -5945,6 +5952,9 @@ namespace LLM_agent {
 						}
 					}
 				}
+			}
+			if (!item) {
+				item = carried_item(av, ilow);    // In hand or quiver: bolts, say.
 			}
 			if (!item) {
 				return not_carrying(gwin, json_escape(ilow));
