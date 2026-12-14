@@ -7251,8 +7251,18 @@ def _note_passed(st: dict, kb, seen: dict) -> None:
         key = ("sight", s[0].lower(), s[2] // 16, s[3] // 16)
         if key not in seen or len(s[4]) > len(seen[key][4]):      # the fullest view
             seen[key] = (s[0] + (f" x{s[1]}" if s[1] > 1 else ""), s[2], s[3], False, s[4])
+    reach = _reachable_offsets(st)
+    rows = (st.get("grid") or "").split("\n")
     for k, lst in (("who", st.get("nearby")), ("what", st.get("objects"))):
         for o in lst or []:
+            # Inside a mountain nobody sees it: a key in a cave under the hill.
+            dx, dy = o.get("dx", 0), o.get("dy", 0)
+            if reach and rows[0]:
+                r, c = len(rows) // 2 + dy, len(rows[0]) // 2 + dx
+                cell = rows[r][c] if 0 <= r < len(rows) and 0 <= c < len(rows[r]) else ""
+                if k == "who" and cell and cell in "^#" or k == "what" and not any(
+                        (dx + i, dy + j) in reach for i in range(-2, 3) for j in range(-2, 3)):
+                    continue
             name = str(o.get("name") or "")
             low = name.lower()
             if not name or o.get("in_party"):
