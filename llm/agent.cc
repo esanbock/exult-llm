@@ -2620,7 +2620,7 @@ namespace LLM_agent {
 					const Tile_coord t((at.tx + x + c_num_tiles) % c_num_tiles, (at.ty + y + c_num_tiles) % c_num_tiles, at.tz);
 					if (Egg_object* const f = harm_at(t)) {
 						const std::string nm = f->get_name();
-						harm[nm.empty() ? "a magic field" : nm].emplace_back(t.tx, t.ty);
+						harm[nm.empty() ? "a magic field" : f->is_dragable() ? nm + " (can be taken)" : nm].emplace_back(t.tx, t.ty);
 					}
 				}
 			}
@@ -4219,6 +4219,22 @@ namespace LLM_agent {
 					if (d < wbest_d) {
 						wbest_d = d;
 						found   = obj;
+					}
+				}
+			}
+			if (!found && !wlow.empty()) {
+				// Laid caltrops are an egg to the engine, which the searches
+				// above pass over; a player simply drags them up.
+				int hbest = 1 << 30;
+				for (int y = -3; y <= 3; ++y) {
+					for (int x = -3; x <= 3; ++x) {
+						const Tile_coord t((at.tx + x + c_num_tiles) % c_num_tiles, (at.ty + y + c_num_tiles) % c_num_tiles, at.tz);
+						Egg_object* const f = harm_at(t);
+						const int         d = std::abs(x) + std::abs(y);
+						if (f && f->is_dragable() && d < hbest && lower_name(f).find(wlow) != std::string::npos) {
+							hbest = d;
+							found = f;
+						}
 					}
 				}
 			}
