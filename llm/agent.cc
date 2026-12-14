@@ -2657,7 +2657,41 @@ namespace LLM_agent {
 				}
 				os << (shown > 1 ? ",{" : "{") << json_str("name", nm) << ',' << json_int("shape", obj->get_shapenum()) << ','
 				   << json_int("dx", ot.tx - at.tx) << ','
-				   << json_int("dy", ot.ty - at.ty) << '}';
+				   << json_int("dy", ot.ty - at.ty);
+				// What lies on an altar is the point of it: bones, say.
+				if (low.find("altar") != std::string::npos || low.find("pedestal") != std::string::npos) {
+					const Shape_info&  info = obj->get_info();
+					const int          wide = info.get_3d_xtiles(obj->get_framenum());
+					const int          deep = info.get_3d_ytiles(obj->get_framenum());
+					Game_object_vector close;
+					Game_object::find_nearby(close, ot, -1, 6, 128);
+					std::set<std::string> on;
+					int                   blood = 0;
+					for (Game_object* thing : close) {
+						if (!thing || thing == obj || thing->as_actor()) {
+							continue;
+						}
+						const Tile_coord  tt = thing->get_tile();
+						const std::string tn = thing->get_name();
+						if (lower(tn).find("blood") != std::string::npos) {
+							++blood;
+						} else if (!tn.empty() && tt.tz > ot.tz && tt.tz <= ot.tz + info.get_3d_height() + 1 && tt.tx <= ot.tx + 1
+								   && tt.tx >= ot.tx - wide && tt.ty <= ot.ty + 1 && tt.ty >= ot.ty - deep) {
+							on.insert(tn);
+						}
+					}
+					std::string list;
+					for (const std::string& tn : on) {
+						list += (list.empty() ? "" : ", ") + tn;
+					}
+					if (!list.empty()) {
+						os << ',' << json_str("on", list);
+					}
+					if (blood > 0) {
+						os << ',' << json_int("blood", blood);
+					}
+				}
+				os << '}';
 			}
 		}
 		os << ']';

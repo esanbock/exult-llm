@@ -7219,7 +7219,13 @@ _SIGHT_LOOK = {          # how a thing looks, where its name alone does not say
     "knight's bridge piece": "giant game pieces standing on a great chequered board laid in the ground",
 }
 _SIGHT_PLACES = ("moongate", "standing stone", "monolith", "meteor", "generator", "black gate",
-                 "altar", "shrine", "sword in a stone", "cavern", "cave door", "knight's bridge")
+                 "altar", "pedestal", "shrine", "sword in a stone", "cavern", "cave door", "knight's bridge")
+
+
+def _what_lies(names: str) -> str:
+    """"corpse" on an altar is human remains: say so."""
+    return ", ".join("human remains" if n.strip().lower() in ("corpse", "body", "skeleton body", "bones") else n.strip()
+                     for n in names.split(","))
 
 
 def _near_known_gate(kb, x: int, y: int) -> bool:
@@ -7236,6 +7242,7 @@ def _sights(state: dict, kb) -> list:
     if px is None:
         return []
     groups: list = []
+    laid: dict = {}             # an altar's place -> what lies on it
     reach = None
     for o in sorted(state.get("sights") or [], key=lambda o: max(abs(o["dx"]), abs(o["dy"]))):
         name, x, y = str(o["name"]).strip(), px + o["dx"], py + o["dy"]
@@ -7254,6 +7261,10 @@ def _sights(state: dict, kb) -> list:
                 continue            # under a roof we are not under
         except Exception:
             pass
+        if o.get("on") or o.get("blood"):
+            laid[(x, y)] = ", ".join(filter(None, [
+                "with " + _what_lies(o["on"]) + " lying on it" if o.get("on") else "",
+                "blood all around" if o.get("blood") else ""]))
         span = {"standing stone": 24, "cavern": 44, "knight's bridge piece": 44}.get(name.lower(), 10)
         g = next((g for g in groups if g[0].lower() == name.lower()
                   and max(abs(g[1][0][0] - x), abs(g[1][0][1] - y)) <= span), None)
@@ -7263,6 +7274,7 @@ def _sights(state: dict, kb) -> list:
     for name, at in groups:
         low = name.lower()
         look = _SIGHT_LOOK.get("moongate" if "moongate" in low else low, "")
+        look = "; ".join(filter(None, [look] + sorted({laid[p] for p in at if p in laid})))
         if low == "standing stone":
             if _near_known_gate(kb, *at[0]) or any("moongate" in g[0].lower() and max(abs(g[1][0][0] - at[0][0]), abs(g[1][0][1] - at[0][1])) <= 16
                    for g in groups):
