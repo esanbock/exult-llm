@@ -114,10 +114,14 @@ void Effects_manager::note_blow(Game_object* attacker, Game_object* victim, int 
 	if (!victim || !avatar || (points <= 0 && !*result)) {
 		return;
 	}
+	if (blow_unowned) {
+		attacker = nullptr;
+	}
 	const Tile_coord vt = victim->get_tile();
 	const Tile_coord pt = avatar->get_tile();
 	blows.push_back({++blow_seq, attacker ? attacker->get_name() : "", victim->get_name(), points, result, vt.tx - pt.tx,
-					 vt.ty - pt.ty, vt.tx, vt.ty, attacker ? "" : blow_cause});
+					 vt.ty - pt.ty, vt.tx, vt.ty,
+					 attacker ? "" : (blow_unowned ? "an explosion" : blow_cause)});
 	if (blows.size() > 80) {
 		blows.pop_front();
 	}
@@ -534,7 +538,7 @@ Explosion_effect::Explosion_effect(
 		)
 		: Sprites_effect(get_explosion_shape(weap, proj), p, 0, 0, delay), explode(weak_from_obj(exp)),
 		  weapon(weap >= 0 ? weap : (proj >= 0 ? proj : 704)), projectile(proj), exp_sfx(get_explosion_sfx(weap, proj)),
-		  attacker(weak_from_obj(att)) {
+		  unowned(!att || !att->as_actor()), attacker(weak_from_obj(att)) {
 	// if (exp && exp->get_shapenum() == 704)  // powderkeg
 	if (exp && exp->get_info().is_explosive()) {    // powderkeg
 		exp->set_quality(1);                        // mark as detonating
@@ -571,13 +575,17 @@ void Explosion_effect::handle_event(
 		// Objects could disappear due to Avatar being killed and teleported.
 		vector<Game_object_weak> cvec(vec.size());
 		Game_object::obj_vec_to_weak(cvec, vec);
+		striking = true;
 		for (auto& it : cvec) {
 			const Game_object_shared obj = it.lock();
 			if (obj) {
 				const Game_object_shared att_obj = attacker.lock();
+				gwin->get_effects()->set_blow_unowned(unowned);
 				obj->attacked(att_obj.get(), weapon, projectile, true);
+				gwin->get_effects()->set_blow_unowned(false);
 			}
 		}
+		striking = false;
 	}
 	Sprites_effect::handle_event(curtime, udata);
 }

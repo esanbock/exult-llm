@@ -76,6 +76,7 @@ private:
 	std::deque<Blow>  blows;
 	int               blow_seq = 0;
 	std::string       blow_cause;
+	bool              blow_unowned = false;    // Avatar only blamed by default.
 	void              note_heard(const char* msg, Game_object* item);
 
 	Game_window*                               gwin;       // Handy pointer.
@@ -115,6 +116,10 @@ public:
 	// What is doing harm just now, if it is no person ("" when done).
 	void set_blow_cause(const std::string& what) {
 		blow_cause = what;
+	}
+
+	void set_blow_unowned(bool tf) {
+		blow_unowned = tf;
 	}
 
 	void note_blow(Game_object* attacker, Game_object* victim, int points, const char* result);
@@ -194,6 +199,8 @@ class Explosion_effect : public Sprites_effect {
 	int              weapon;        // Weapon to use for attack values.
 	int              projectile;    // The projectile, for e.g., burst arrows
 	int              exp_sfx;       // Explosion SFX.
+	bool             striking = false;    // Now hurting what is near.
+	bool             unowned;       // Nobody set it off: a trap. Avatar blamed.
 	Game_object_weak attacker;      // Who is responsible for the explosion;
 									// otherwise, explosion and delayed blast spells
 									// would not trigger a response from target
@@ -201,6 +208,12 @@ public:
 	Explosion_effect(
 			const Tile_coord& p, Game_object* exp, int delay = 0, int weap = -1, int proj = -1, Game_object* att = nullptr);
 	void handle_event(unsigned long time, uintptr udata) override;
+
+	// While striking it can't go on before what it set off is over (a death
+	// may start a speech), so nothing must wait for it to finish.
+	bool is_sprite() const override {
+		return !striking;
+	}
 };
 
 /*

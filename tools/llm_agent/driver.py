@@ -927,11 +927,20 @@ def describe_room(state: dict, place: str = "") -> str:
         d = _dir_word(o.get("dx", 0), o.get("dy", 0))
         add_obj(f"A way out of town lies to the {d}.")
 
+    # What works something else: told however far in view, since it is easily
+    # overlooked (the gate it opens looks like a wall until then).
+    for o in sorted((o for o in objs if _is_switch(o.get("name"))),
+                    key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))[:4]:
+        add_obj(f"There is {_article(o['name'])} at ({p.get('tx', 0) + o.get('dx', 0)},"
+                f"{p.get('ty', 0) + o.get('dy', 0)}), to the "
+                f"{_dir_word(o.get('dx', 0), o.get('dy', 0))}: it can be used.")
+
     # A couple of loose items worth grabbing (not owned, not scenery-ish).
     _scenery = ("wall", "tree", "fence", "roof", "floor", "window", "shutters",
                 "curtain", "grass", "post", "pillar", "door")
     items = [o for o in objs if near(o, 8) and not o.get("owned")
              and not o.get("body") and not o.get("container")
+             and not _is_switch(o.get("name"))
              and o.get("name") != "blood"    # told separately, all of it
              and o.get("name") and not any(s in o.get("name", "").lower() for s in _scenery)]
     for o in sorted(items, key=lambda o: abs(o.get("dx", 0)) + abs(o.get("dy", 0)))[:3]:
@@ -945,6 +954,38 @@ def describe_room(state: dict, place: str = "") -> str:
     # _dir_word() gives "right here" for your own tile; "to the right here"
     # reads like a direction.
     return " ".join(sentences).replace(" to the right here", " right here, at your feet")
+
+
+def _is_switch(name) -> bool:
+    """A lever, switch, button or winch: it works something else."""
+    return bool(set(re.findall(r"[a-z]+", str(name or "").lower()))
+                & {"lever", "switch", "button", "winch"})
+
+
+def _what_moved(before: dict, after: dict) -> str:
+    """What stands elsewhere, or is gone, between two looks from one spot: the
+    gate that a lever opened. The lever itself looking the same means nothing."""
+    ends = [((st.get("player") or {}).get("tx", 0), (st.get("player") or {}).get("ty", 0))
+            for st in (before, after)]
+
+    def things(st):
+        p = st.get("player") or {}
+        got = {}
+        for k in ("objects", "doors"):
+            for o in st.get(k) or []:
+                if o.get("name") and not _is_switch(o["name"]):
+                    t = (p.get("tx", 0) + o.get("dx", 0), p.get("ty", 0) + o.get("dy", 0))
+                    # We may have stepped up to the lever: what only came into
+                    # or went out of range by that has not moved.
+                    if all(max(abs(t[0] - x), abs(t[1] - y)) <= 9 for x, y in ends):
+                        got[(o["name"], t)] = bool(o.get("closed"))
+        return got
+    a, b = things(before), things(after)
+    out = [f"{n} at ({t[0]},{t[1]}) is there now" for n, t in b if (n, t) not in a]
+    out += [f"{n} at ({t[0]},{t[1]}) is gone" for n, t in a if (n, t) not in b]
+    out += [f"{n} at ({t[0]},{t[1]}) is now {'closed' if c else 'open'}"
+            for (n, t), c in b.items() if (n, t) in a and a[(n, t)] != c]
+    return "; ".join(out[:6])
 
 
 def _reachable_offsets(state: dict):
@@ -6614,6 +6655,20 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                             f"Using the {_un} did nothing: it is still in your pack "
                             f"and your food level is unchanged ({_f0})."
                             + _tip(" Try it again."))
+                if _is_switch(result.get("object")):
+                    _moved = ""
+                    for _ in range(5):      # a gate takes its time to rise
+                        time.sleep(1)
+                        try:
+                            _moved = _what_moved(state, exult.observe())
+                        except Exception:
+                            break
+                        if _moved:
+                            break
+                    outcome += (f" -> {_moved}" if _moved else
+                                " -> nothing in view moved; it may work something out of sight")
+                    session["last_bump"] = (f"You used the {result.get('object')}: "
+                                            + outcome.split(" -> ", 2)[-1] + ".")
                 # A lockpick: "used lockpick" said nothing of whether the lock
                 # gave. Three picks broke on one chest, each reported as plain
                 # success. Look at the thing again and say what happened.
