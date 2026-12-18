@@ -311,8 +311,9 @@ conversation ends.
             height. "partial":true in the result = it walked part of the way, and
             another goto goes on from there. It keeps out of swamps, which poison
             the whole party; when there is no other way it says so, and
-            {"wade":true} walks through. It goes round caltrops and fire where
-            there is room.
+            {"wade":true} walks through. The same with caltrops and fire, which
+            hurt: it goes round, says so when they bar the only way, and
+            {"tread":true} walks over them. Caltrops can be taken up.
   move    - Walk a few tiles: {"dir":"n|ne|e|se|s|sw|w|nw","steps":N}, or to a tile:
             {"tx":N,"ty":N}.
   stop    - Stop walking. params: none.
@@ -2447,8 +2448,9 @@ def parse_reply(text: str, salvage: bool = True) -> tuple[str, dict]:
             if isinstance(action.get(_akey), str) and action[_akey]:
                 action["text"] = action.pop(_akey)
                 break
-    if isinstance(action.get("wade"), bool):
-        action["wade"] = int(action["wade"])
+    for k in ("wade", "tread"):
+        if isinstance(action.get(k), bool):
+            action[k] = int(action[k])
     # "talk" without a name goes to whoever is nearest: {"type":"talk",
     # "npc":"Rutherford"} had the waitress answer.
     if action.get("type") == "talk" and not action.get("name"):
@@ -6191,6 +6193,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
             result = exult.act(action)
     if isinstance(action, dict) and action.get("type") == "goto":
         session["wade"] = action.get("wade") or 0
+        session["tread"] = action.get("tread") or 0
     # A walk INTO a building that found no path (its door isn't known and
     # the middle of the floor happens to be a wall or a table): try other
     # spots inside it - any one reached means you are in. Seen live: the
@@ -7162,8 +7165,9 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
 
     def plan(pt) -> bool:
         r = exult.act({"type": "goto", "tx": pt[0], "ty": pt[1],
-                       "wade": session.get("wade") or 0})
+                       "wade": session.get("wade") or 0, "tread": session.get("tread") or 0})
         w["swamp"] = isinstance(r, dict) and bool(r.get("swamp"))
+        w["harm"] = r.get("error") if isinstance(r, dict) and r.get("harm") else None
         return isinstance(r, dict) and bool(r.get("ok"))
 
     def walk(pt) -> bool:
@@ -7256,6 +7260,8 @@ def _walk_the_trail(exult, kb, state: dict, goal: tuple, result: dict,
     at = w["at"]
     if w.get("swamp") and w["stop"].startswith("found no way"):
         w["stop"] += " but through a SWAMP, which poisons all of you (\"wade\":true does it)"
+    elif w.get("harm") and w["stop"].startswith("found no way"):
+        w["stop"] = w["harm"]
     session["trail_at"] = at
     if not w["stop"]:
         r = exult.act({"type": "goto", "tx": goal[0], "ty": goal[1]})
@@ -7525,7 +7531,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
             _tg = (session or {}).get("goto_target")
             if _tg and _wait_for_stragglers(exult, _now_bad, _before):
                 _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1],
-                                "wade": (session or {}).get("wade") or 0})
+                                "wade": (session or {}).get("wade") or 0, "tread": (session or {}).get("tread") or 0})
                 if isinstance(_r, dict) and _r.get("ok"):
                     _bad, _still, _last_xy = None, 0, None
                     continue
@@ -7542,7 +7548,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
                 _reissues += 1
                 try:
                     _r = exult.act({"type": "goto", "tx": _tg[0], "ty": _tg[1],
-                                    "wade": (session or {}).get("wade") or 0})
+                                    "wade": (session or {}).get("wade") or 0, "tread": (session or {}).get("tread") or 0})
                 except Exception:
                     break
                 if isinstance(_r, dict) and _r.get("ok") and not _r.get("arrived"):

@@ -1211,6 +1211,9 @@ long g_pathfind_budget = -1;
 // May an agent goto lead through a swamp? Only when it asks to, or is in one.
 bool g_may_wade = false;
 
+// The same for caltrops, fire and the like.
+bool g_may_tread = false;
+
 // Back-compat name some code referenced; true when a budget is active.
 bool g_bounded_pathfind = false;
 
@@ -4891,6 +4894,9 @@ namespace LLM_agent {
 			long wade = 0;
 			get_int(action_json, "wade", wade);
 			g_may_wade = wade != 0 || poisons_at(av, at);
+			long tread = 0;
+			get_int(action_json, "tread", tread);
+			g_may_tread = tread != 0 || harm_at(at);
 			long tx = -1;
 			long ty = -1;
 			Tile_coord dest(0, 0, at.tz);
@@ -5064,6 +5070,39 @@ namespace LLM_agent {
 					}
 				}
 			}
+			// Is it only caltrops or fire in the way? Say so before walking up to
+			// them: the party once went straight over some that lay wall to wall.
+			if (!g_may_tread) {
+				const long left   = g_pathfind_budget;
+				g_may_tread       = true;
+				g_pathfind_budget = 30000;
+				const bool over   = agent_walk_to(av, dest, static_cast<int>(speed));
+				g_may_tread       = false;
+				g_pathfind_budget = left;
+				if (over) {
+					av->stop();
+					av->set_action(nullptr);
+					Egg_object* f  = nullptr;
+					Tile_coord  ft = at;
+					for (int d = 1; d <= 40 && !f; ++d) {
+						for (int y = -d; y <= d && !f; ++y) {
+							for (int x = -d; x <= d && !f; x += std::abs(y) == d ? 1 : 2 * d) {
+								ft = Tile_coord((at.tx + x + c_num_tiles) % c_num_tiles, (at.ty + y + c_num_tiles) % c_num_tiles, at.tz);
+								f  = harm_at(ft);
+							}
+						}
+					}
+					std::string what = f ? lower_name(f) : std::string();
+					if (what.empty()) {
+						what = "something harmful on the ground";
+					}
+					return "{\"ok\":false,\"harm\":true,\"error\":\"the only way found there leads over " + json_escape(what)
+						   + (f ? ", nearest at (" + std::to_string(ft.tx) + "," + std::to_string(ft.ty) + ")" : std::string())
+						   + ", which hurts everyone who steps there. "
+						   + (f && f->is_dragable() ? "Stand beside them and 'take' them up to clear a way, go" : "Go")
+						   + " round by another way, or add \\\"tread\\\":true to walk over it all the same.\"}";
+				}
+			}
 			// Pathfinder gave up on the exact destination (too far / walls in
 			// the way). A human sees the 2D map and walks to the nearest
 			// reachable spot toward the target, then continues. Emulate that:
@@ -5133,7 +5172,7 @@ namespace LLM_agent {
 					// One step and no more, and not off the bank into a swamp:
 					// a mouse walk went on for several tiles, and with the
 					// Avatar in the swamp the whole party waded in after.
-					if (!gmap->is_tile_occupied(step) && (g_may_wade || !poisons_at(av, step))) {
+					if (!gmap->is_tile_occupied(step) && (g_may_wade || !poisons_at(av, step)) && (g_may_tread || !harm_at(step))) {
 						av->walk_to_tile(step, static_cast<int>(speed), 0);
 						return "{\"ok\":true,\"did\":\"goto\",\"stepped\":true,"
 							   + json_int("tx", dest.tx) + "," + json_int("ty", dest.ty) + "}";

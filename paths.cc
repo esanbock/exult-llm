@@ -157,10 +157,17 @@ int Actor_pathfinder_client::get_step_cost(
 			}
 		}
 	}
-	// Caltrops, fire: a long way round is better, but they never bar the way.
+	// Caltrops, fire: no way at all for an agent's goto until it says it will
+	// tread there. For the rest a long way round is better, but they never bar it.
 	{
 		extern long g_pathfind_budget;    // >= 0 during an agent goto.
-		if ((g_pathfind_budget >= 0 && olist->find_field(to.tx, to.ty)) || npc->shuns_field(to)) {
+		extern bool g_may_tread;
+		if (g_pathfind_budget >= 0 && olist->find_field(to.tx, to.ty)) {
+			if (!g_may_tread) {
+				return -1;
+			}
+			cost += 40;
+		} else if (npc->shuns_field(to)) {
 			cost += 40;
 		}
 	}
