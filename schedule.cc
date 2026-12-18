@@ -2456,6 +2456,15 @@ void Sleep_schedule::now_what() {
 		if (pact) {
 			npc->set_action(pact);
 		}
+		// No way there, or it never gets us there: the Avatar leaves it, or the
+		// same wide search would run over and over and the game stand still.
+		if (for_nap_time && npc == gwin->get_main_actor() && npc->distance(bed_obj.get()) > 3
+			&& (!pact || ++nap_tries > 3)) {
+			npc->stop();
+			npc->say("@I cannot get to that bed.@");
+			npc->set_schedule_type(Schedule::follow_avatar);    // Deletes us.
+			return;
+		}
 		npc->start(200);    // Start walking.
 		break;
 	}
@@ -2584,6 +2593,7 @@ void Sleep_schedule::set_bed(Game_object* b) {
 	npc->set_action(nullptr);
 	bed          = weak_from_obj(b);
 	state        = 0;
+	nap_tries    = 0;
 	for_nap_time = true;
 }
 

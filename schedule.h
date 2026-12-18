@@ -510,6 +510,7 @@ class Sleep_schedule : public Schedule {
 	int              state;
 	int              spread0, spread1;    // Range of bedspread frames.
 	bool             for_nap_time;
+	int              nap_tries = 0;    // Walks to the bed that did not get there.
 	int              calculate_bed_offset(Actor* npc);
 
 public:
