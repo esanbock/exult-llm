@@ -167,6 +167,8 @@ int Actor_pathfinder_client::get_step_cost(
 				return -1;
 			}
 			cost += 40;
+		} else if (npc->barred_by_field(to)) {
+			return -1;
 		} else if (npc->shuns_field(to)) {
 			cost += 40;
 		}

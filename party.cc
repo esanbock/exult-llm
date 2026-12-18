@@ -452,7 +452,7 @@ static int Get_cost(
 	if (find_blocking) {
 		*find_blocking = nullptr;
 	}
-	if (npc->shuns_swamp(to)) {
+	if (npc->shuns_swamp(to) || npc->barred_by_field(to)) {
 		return max_cost;
 	}
 	if (npc->is_blocked(to)) {    // (To.tz is updated.)

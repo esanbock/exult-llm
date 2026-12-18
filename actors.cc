@@ -1490,8 +1490,8 @@ void Actor::follow(const Actor* leader) {
 	Tile_coord t = pos;
 	for (int n = goaldist + 1; n > 0 && (t.tx != goal.tx || t.ty != goal.ty); --n) {
 		t = t.get_neighbor(Get_direction(t.ty - goal.ty, goal.tx - t.tx));
-		if (shuns_swamp(t)) {    // Not straight on, then: find a way round.
-			walk_path_to_tile(shuns_swamp(goal) ? leaderpos : goal, speed, delay, 2);
+		if (shuns_swamp(t) || barred_by_field(t)) {    // Not straight on, then: find a way round.
+			walk_path_to_tile(shuns_swamp(goal) || barred_by_field(goal) ? leaderpos : goal, speed, delay, 2);
 			return;
 		}
 	}
@@ -1530,13 +1530,30 @@ bool Actor::shuns_swamp(const Tile_coord& t) {
 
 /*
  *  The same with caltrops, fire and the like: a companion steps round them if he
- *  can. They do little harm, so they never bar the only way.
+ *  can.
  */
 
 bool Actor::shuns_field(const Tile_coord& t) {
 #ifdef USE_LLM_AGENT
 	return party_id >= 0 && LLM_agent::Agent_server_running()
 		   && gwin->get_map()->get_chunk(t.tx / c_tiles_per_chunk, t.ty / c_tiles_per_chunk)->find_field(t.tx, t.ty);
+#else
+	ignore_unused_variable_warning(t);
+	return false;
+#endif
+}
+
+/*
+ *  And he does not cross them at all while following, unless the agent has said
+ *  that it will tread there, or he or the Avatar stands in them already. In a
+ *  fight they do not hold him up.
+ */
+
+bool Actor::barred_by_field(const Tile_coord& t) {
+#ifdef USE_LLM_AGENT
+	extern bool g_may_tread;
+	return !g_may_tread && !gwin->in_combat() && shuns_field(t) && !shuns_field(get_tile())
+		   && !shuns_field(gwin->get_main_actor()->get_tile());
 #else
 	ignore_unused_variable_warning(t);
 	return false;
@@ -5345,7 +5362,7 @@ bool Npc_actor::step(
 			return false;    // Done.
 		}
 	}
-	if (poison && !force && shuns_swamp(t)) {    // Some moves follow no path.
+	if (!force && ((poison && shuns_swamp(t)) || barred_by_field(t))) {    // Some moves follow no path.
 		if (schedule) {
 			schedule->set_blocked(t);
 		}
