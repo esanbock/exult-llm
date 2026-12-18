@@ -31,6 +31,7 @@
 #include "gamewin.h"
 
 #ifdef USE_LLM_AGENT
+#	include "llm/agent.h"
 #	include "llm/agentserver.h"
 #endif
 
@@ -2011,6 +2012,9 @@ void Game_window::teleport_party(
 	if (!skip_eggs) {    // Check all eggs around new spot.
 		Map_chunk::try_all_eggs(main_actor, t.tx, t.ty, t.tz, oldpos.tx, oldpos.ty);
 	}
+#ifdef USE_LLM_AGENT
+	LLM_agent::note_teleport(oldpos, t);
+#endif
 	//	teleported = 1;
 }
 

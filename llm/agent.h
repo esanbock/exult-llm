@@ -23,6 +23,8 @@
 
 #ifdef USE_LLM_AGENT
 
+#include "tiles.h"
+
 #include <string>
 
 /*
@@ -36,6 +38,9 @@
  *  server marshals requests onto the main loop.
  */
 namespace LLM_agent {
+
+	// The party was moved at a stroke: a moongate, a trap in the floor.
+	void note_teleport(const Tile_coord& from, const Tile_coord& to);
 
 	// A left click in the corner: puts away whatever waits for one.
 	void push_click();

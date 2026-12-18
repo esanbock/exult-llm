@@ -236,6 +236,8 @@ conversation ends.
   health_changed - whose health changed since your last turn.
   music_changed - music that began since your last turn: track number, its name if
               it has one, and where you stood.
+  teleported - since your last turn something moved you at a stroke, from where to
+              where.
   player    - you: tx, ty, tz, hp, max_hp, hp_pct, gold (the whole party's), food,
               conditions (poisoned, asleep...), standing_on, worn, carrying,
               fights_with (the weapon: melee, ranged or thrown, its reach in tiles,
@@ -1268,6 +1270,17 @@ def _apply_perception(state: dict, kb, session: "dict | None" = None) -> None:
                 for m in _music if m.get("seq", 0) > _upto)
         if session.get("music_unshown"):
             state["music_changed"] = session["music_unshown"][-6:]
+    # The party was moved at a stroke since the last turn: the screen jumps.
+    _tp = state.pop("teleported", None) or {}
+    if session is not None:
+        _upto = session.get("teleports_upto")
+        session["teleports_upto"] = _tp.get("seq", 0)
+        if _upto is not None and _tp.get("seq", 0) > _upto:
+            session["teleport_unshown"] = (
+                f"from ({_tp['from_tx']},{_tp['from_ty']}) you were suddenly moved to "
+                f"({_tp['tx']},{_tp['ty']}), all of you, in one instant")
+        if session.get("teleport_unshown"):
+            state["teleported"] = session["teleport_unshown"]
     # What was said while no prompt went out (a page of speech clicked through).
     heard = []
     for a in ((session or {}).get("heard_unshown") or []) + (state.get("ambient_speech") or []):
@@ -1496,6 +1509,7 @@ def summarize_state(state: dict, kb: "KnowledgeBase | None" = None, last_look: s
         "fight": state.get("fight") or None,
         "music_changed": state.get("music_changed") or None,
         "health_changed": state.get("health_changed") or None,
+        "teleported": state.get("teleported") or None,
         "player": {
             "tx": p.get("tx"), "ty": p.get("ty"), "tz": p.get("tz", 0),
             "hp": p.get("hp"), "max_hp": p.get("max_hp"),
@@ -4052,6 +4066,7 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         session.pop("heard_unshown", None)     # told now
         session.pop("blows_unshown", None)
         session.pop("music_unshown", None)
+        session.pop("teleport_unshown", None)
         session.update(session.pop("_tell", None) or {})
         for _k in ("music_changed", "enemies", "health_changed"):
             if state.get(_k):
@@ -7493,6 +7508,7 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
     st = {}
     _reissues, _reissue_xy = 0, None
     _before, _bad = None, None
+    _tp0 = (session or {}).get("teleports_upto")
     _seen: dict = {}
     _way: list = []            # the tiles the walk was seen on
     for _i in range(_MAX_POLLS):
@@ -7522,6 +7538,11 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
         _still_walking = moving and _i == _MAX_POLLS - 1
         if st.get("held"):
             break                       # attacked on the way: time has stopped
+        _tpn = (st.get("teleported") or {}).get("seq", 0)
+        if _tp0 is not None and _tpn != _tp0:
+            exult.act({"type": "stop"})     # not where we thought: look first
+            break
+        _tp0 = _tpn
         _now_bad = _trouble(st)
         if _before is None:
             _before = session.get("trouble_told", _now_bad) if session is not None else _now_bad
@@ -7613,6 +7634,8 @@ def _wait_for_arrival(exult, window, kb, args, step, session=None) -> None:
             session["last_bump"] = (
                 f"You are {_d} tiles from {_what} - as close as you can get to "
                 "it. A close look at it is under \"examined\".")
+        elif isinstance(st, dict) and (st.get("teleported") or {}).get("seq", 0) != _tp0:
+            pass    # moved at a stroke: told as "teleported"
         elif _still_walking:
             session["last_bump"] = (
                 f"You are still walking toward {_what} ({_d} tiles to go) - it "

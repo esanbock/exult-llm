@@ -1214,6 +1214,17 @@ bool g_may_wade = false;
 // The same for caltrops, fire and the like.
 bool g_may_tread = false;
 
+// How often the party was moved at a stroke, and the last time from where to where.
+static int        g_teleports = 0;
+static Tile_coord g_teleport_from(0, 0, 0);
+static Tile_coord g_teleport_to(0, 0, 0);
+
+void LLM_agent::note_teleport(const Tile_coord& from, const Tile_coord& to) {
+	++g_teleports;
+	g_teleport_from = from;
+	g_teleport_to   = to;
+}
+
 // Back-compat name some code referenced; true when a budget is active.
 bool g_bounded_pathfind = false;
 
@@ -3313,6 +3324,11 @@ namespace LLM_agent {
 
 		// Music started lately: a player hears it change. The names are the
 		// engine's own (Combat_song); other tracks only have a number.
+		if (g_teleports) {
+			os << ",\"teleported\":{" << json_int("seq", g_teleports) << ',' << json_int("from_tx", g_teleport_from.tx) << ','
+			   << json_int("from_ty", g_teleport_from.ty) << ',' << json_int("tx", g_teleport_to.tx) << ','
+			   << json_int("ty", g_teleport_to.ty) << '}';
+		}
 		os << ',' << "\"music\":[";
 		{
 			static const std::map<int, const char*> songs{
