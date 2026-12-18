@@ -1543,7 +1543,8 @@ namespace LLM_agent {
 		add((powers & Weapon_data::curse) != 0, "can curse");
 		add((powers & Weapon_data::paralyze) != 0, "can paralyze");
 		add((powers & Weapon_data::magebane) != 0, "drains mana");
-		add(winf->explodes() || (ainf && ainf->explodes()), "explodes");
+		add(winf->explodes() || (ainf && ainf->explodes()),
+			"explodes and hurts everyone near, friends too");
 		add(winf->autohits() || (ainf && ainf->autohits()), "always hits");
 		add(winf->lucky() || (ainf && ainf->lucky()), "hits more easily");
 		add(winf->returns(), "comes back when thrown");
@@ -1600,7 +1601,12 @@ namespace LLM_agent {
 				if (o && (family >= 0 ? In_ammo_family(o->get_shapenum(), family) : o->get_shapenum() == shape)) {
 					const std::string full = o->get_name();    // "30 magic arrows"
 					const size_t      word = full.find_first_not_of("0123456789 ");
-					shots[word == std::string::npos ? full : full.substr(word)] += std::max(1, o->get_quantity());
+					std::string       kind = word == std::string::npos ? full : full.substr(word);
+					const Ammo_info* const ainf = o->get_info().get_ammo_info();
+					if (family >= 0 && ainf && ainf->explodes()) {
+						kind += " that explode and hurt everyone near, friends too";
+					}
+					shots[kind] += std::max(1, o->get_quantity());
 				}
 			}
 			os << ",\"shots\":{";
@@ -5420,8 +5426,11 @@ namespace LLM_agent {
 			long             on_tx = -1;
 			long             on_ty = -1;
 			Tile_coord       spot(0, 0, 0);
-			const bool       at_spot = get_int(action_json, "on_tx", on_tx) && get_int(action_json, "on_ty", on_ty);
+			const bool       tile = get_int(action_json, "on_tx", on_tx) && get_int(action_json, "on_ty", on_ty);
 			string           on;
+			// With a name as well, the tile says which one of several is meant.
+			const bool       named   = get_string(action_json, "on", on) && !on.empty();
+			const bool       at_spot = tile && !named;
 			if (at_spot) {
 				spot = Tile_coord(static_cast<int>(on_tx), static_cast<int>(on_ty), at.tz);
 				spot.fixme();
@@ -5430,7 +5439,7 @@ namespace LLM_agent {
 						   + " tiles off: you can aim 28 tiles far at most\"}";
 				}
 				aim_name = "(" + std::to_string(on_tx) + "," + std::to_string(on_ty) + ")";
-			} else if (get_string(action_json, "on", on) && !on.empty()) {
+			} else if (named) {
 				const std::string olow = lower(on);
 				if (olow != "me" && olow != "myself" && olow != "self" && olow != "avatar") {
 					// Nearest person, beast or thing on screen by that name;
@@ -5448,11 +5457,15 @@ namespace LLM_agent {
 						if (l.empty() || l.find(olow) == std::string::npos || (who && who->is_dead())) {
 							continue;
 						}
-						const int d = o->get_tile().distance_2d(at) + (who ? 0 : 1000);
-						if (d < nd) {
+						const Tile_coord ot = o->get_tile();
+						const int        d  = tile ? std::max(std::abs(ot.tx - static_cast<int>(on_tx)),
+															  std::abs(ot.ty - static_cast<int>(on_ty)))
+												   : ot.distance_2d(at) + (who ? 0 : 1000);
+						if (d < nd && (!tile || d <= 2)) {
 							nd  = d;
 							aim = o;
-							aim_name = who ? person_name(who) : o->get_name();
+							aim_name = who ? person_name(who)
+									   : o->get_name() + " at (" + std::to_string(ot.tx) + "," + std::to_string(ot.ty) + ")";
 						}
 					}
 					if (!aim) {
@@ -6035,7 +6048,7 @@ namespace LLM_agent {
 			// From a companion's things instead of the Avatar's own.
 			string from;
 			Actor* giver = av;
-			if (get_string(action_json, "from", from) && !from.empty()) {
+			if (get_string(action_json, "from", from) && !from.empty() && lower(from) != "me" && lower(from) != "avatar") {
 				giver = companion(gwin, lower(from));
 				if (!giver) {
 					return "{\"ok\":false,\"error\":\"no companion called '" + json_escape(from) + "'\"}";

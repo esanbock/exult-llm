@@ -407,7 +407,8 @@ conversation ends.
             Each closes in to the reach of his weapon and strikes from there.
   cast    - Cast a spell from your spellbook. params: {"spell":"<name>"}, and for
             an aimed spell {"on":"<person, beast or thing in sight>"|"me"} or
-            {"on_tx":N,"on_ty":N} for a spot.
+            {"on_tx":N,"on_ty":N} for a spot. Both together pick one of several:
+            {"on":"door","on_tx":N,"on_ty":N}.
   heal    - Use a bandage you carry. params: none.
   save    - Save the game. There is one save: it replaces the last one, and is what
             a restart loads. The driver also saves now and then. params: none.
