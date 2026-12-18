@@ -342,8 +342,8 @@ conversation ends.
             {"tx":N,"ty":N}; none = the nearest.
   close   - Close the open container, menu or map. params: none.
   dismiss - Close a sign, menu or popup. params: none.
-  unlock  - Try your keys on a locked door or container. params: none = the
-            nearest, or {"tx":N,"ty":N}.
+  unlock  - Try your keys on a locked door or container, also one lying in a body.
+            params: none = the nearest, or {"tx":N,"ty":N}, or {"name":"..."}.
   search_walls - Push on the walls within 5 tiles of you, to find a hidden
             door. params: none. It opens if there is one.
   use     - The double-click: operate a thing near you (well, winch, lever, bed,

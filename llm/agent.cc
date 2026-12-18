@@ -5626,12 +5626,30 @@ namespace LLM_agent {
 			const Tile_coord at = av->get_tile();
 			Game_object_vector objs;
 			Game_object::find_nearby(objs, at, -1, 3, 128);
-			Game_object* locked = nullptr;
-			int          best_d = 1 << 30;
+			// What lies in a body or an open container too: a troll's locked chest.
+			std::vector<std::pair<Game_object*, Tile_coord>> all;
 			for (Game_object* obj : objs) {
-				if (!obj) {
+				if (obj && !obj->as_actor()) {
+					all.emplace_back(obj, obj->get_tile());
+				}
+			}
+			for (size_t i = 0; i < all.size(); ++i) {
+				Container_game_object* const c = all[i].first->as_container();
+				if (!c || c->get_info().is_container_locked()) {
 					continue;
 				}
+				const Tile_coord where = all[i].second;
+				Object_iterator  it(c->get_objects());
+				while (Game_object* const inner = it.get_next()) {
+					all.emplace_back(inner, where);
+				}
+			}
+			string want;
+			get_string(action_json, "name", want);
+			std::transform(want.begin(), want.end(), want.begin(), ::tolower);
+			Game_object* locked = nullptr;
+			int          best_d = 1 << 30;
+			for (const auto& [obj, ot] : all) {
 				const Shape_info& info = obj->get_info();
 				// Target the nearest DOOR or CONTAINER (like Exult's Try-Keys,
 				// which doesn't pre-check locked-ness - it just tries the keys;
@@ -5641,14 +5659,18 @@ namespace LLM_agent {
 				if (!is_door && !is_cont) {
 					continue;
 				}
-				const Tile_coord ot = obj->get_tile();
+				if (!want.empty() && lower_name(obj).find(want) == std::string::npos) {
+					continue;
+				}
 				// The one asked for, if a tile was given, else the nearest.
 				long want_tx = at.tx, want_ty = at.ty;
 				get_int(action_json, "tx", want_tx);
 				get_int(action_json, "ty", want_ty);
 				const int d = std::abs(ot.tx - static_cast<int>(want_tx))
-							  + std::abs(ot.ty - static_cast<int>(want_ty));
-				if (best_d < 0 || d < best_d) {
+							  + std::abs(ot.ty - static_cast<int>(want_ty))
+							  // An open box or a body is the last thing one tries a key on.
+							  + (is_cont && !info.is_container_locked() ? 1000 : 0);
+				if (d < best_d) {
 					best_d = d;
 					locked = obj;
 				}
@@ -5679,7 +5701,8 @@ namespace LLM_agent {
 					}
 				}
 			}
-			const Tile_coord lt = locked->get_tile();
+			Game_object* const outer = locked->get_outermost();
+			const Tile_coord   lt    = outer ? outer->get_tile() : locked->get_tile();
 			return "{\"ok\":false,\"error\":\"none of your keys fits the "
 				   + json_escape(locked->get_name()) + " at (" + std::to_string(lt.tx) + ","
 				   + std::to_string(lt.ty) + "). "
