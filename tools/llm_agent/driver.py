@@ -2121,7 +2121,9 @@ def _weapon(w) -> str:
             what.append(f", {w['does']}")
     return (f"{w.get('name')} ({w.get('kind')}, reach {w.get('range')}{''.join(what)}"
             + ("" if shots is None else "; " + (", ".join(f"{n} {k}" for k, n in shots.items())
-                                                or "nothing to shoot")) + ")")
+                                                or "NOTHING TO SHOOT: out of ammunition")
+                                    + ("; RUNNING OUT" if 0 < sum(shots.values()) <= 6
+                                       and w.get("kind") == "ranged" else "")) + ")")
 
 
 def _wears(state: dict, name) -> str:
@@ -6615,6 +6617,20 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                     return next((m.get("food") for m in (_st.get("party_members") or [])
                                  if str(m.get("name")) == _eater), None)
                 _f0 = _food_of(state)
+                # A torch burns only in a hand: with both full, "use torch"
+                # ran and said ok, yet it stayed dark in the pack (seen live).
+                if "torch" in str(result.get("object") or "").lower() and not action.get("on"):
+                    time.sleep(0.5)
+                    try:
+                        _wt = ((exult.observe().get("player") or {}).get("worn") or {})
+                    except Exception:
+                        _wt = None
+                    if _wt is not None and not any("torch" in str(v).lower() for v in _wt.values()):
+                        _hands = ", ".join(str(_wt[k]) for k in ("weapon", "otherhand") if _wt.get(k))
+                        outcome += (" - but it gives NO light: a torch burns only in a hand, and it is"
+                                    " still in your pack" + (f" (your hands hold {_hands})" if _hands else ""))
+                        session["last_bump"] = outcome.strip(" ->")
+                    _f0 = None
                 if "potion" in str(result.get("object") or "").lower():
                     # A potion is drunk for what it does, not to fill anybody.
                     try:
