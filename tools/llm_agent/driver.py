@@ -6631,6 +6631,30 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
                                     " still in your pack" + (f" (your hands hold {_hands})" if _hands else ""))
                         session["last_bump"] = outcome.strip(" ->")
                     _f0 = None
+                # A bed: "ok" only says the game took it. Watch a moment for
+                # sleep, or for the Avatar saying the bed can't be reached
+                # (a bed in a locked cell answered ok, and nobody slept).
+                if "bed" in str(result.get("object") or "").lower().split():
+                    _seen = {h.get("seq") for h in (state.get("heard") or [])}
+                    _how = ""
+                    for _i in range(16):
+                        time.sleep(0.5)
+                        try:
+                            _sb = exult.observe()
+                        except Exception:
+                            break
+                        if "asleep" in json.dumps((_sb.get("player") or {})):
+                            _how = " - you lie down and sleep"
+                            break
+                        _said = [h for h in (_sb.get("heard") or [])
+                                 if h.get("seq") not in _seen and "cannot get to that bed" in str(h.get("said"))]
+                        if _said:
+                            _how = " - but you CANNOT get to that bed: no way there; nobody sleeps"
+                            break
+                    outcome += _how or " - but you are not asleep yet"
+                    if "CANNOT" in _how:
+                        session["last_bump"] = outcome.strip(" ->")
+                    _f0 = None
                 if "potion" in str(result.get("object") or "").lower():
                     # A potion is drunk for what it does, not to fill anybody.
                     try:
