@@ -1831,14 +1831,40 @@ namespace LLM_agent {
 
 	// Things that do not pile up, like mutton, go over one by one until as many
 	// have gone as were asked for. Says how many went, when more than one was.
-	std::string more_of(Actor* from, Actor* to, const std::string& name, const std::string& wanted, long asked) {
-		if (asked <= 1 || std::isdigit(static_cast<unsigned char>(name[0]))) {    // A pile went whole.
+	// After the first pile of something went over, the rest of "count": from
+	// any other pile of the same kind ("bolt" alone, then "36 bolts"), a pile
+	// split if it holds more than is still wanted.
+	std::string more_of(Actor* from, Actor* to, Game_object* first, long asked) {
+		if (asked <= 1 || !first) {
 			return "";
 		}
-		long gone = 1;
+		const int shape = first->get_shapenum();
+		long      gone  = std::max(1, first->get_quantity());
 		while (gone < asked) {
-			Game_object* const next = carried_item(from, wanted);
-			if (!next || next->get_name() != name) {
+			Game_object_vector piles;
+			from->get_objects(piles, shape, c_any_qual, c_any_framenum);
+			Game_object* next = nullptr;
+			for (Game_object* o : piles) {
+				if (o && o != first && !o->as_container()) {
+					next = o;
+					break;
+				}
+			}
+			if (!next) {
+				break;
+			}
+			const long q    = std::max(1, next->get_quantity());
+			const long need = asked - gone;
+			if (q > need) {
+				Game_object_shared part = Game_window::get_instance()->get_map()->create_ireg_object(
+						shape, next->get_framenum());
+				part->set_flag(Obj_flags::okay_to_take);
+				part->modify_quantity(static_cast<int>(need) - 1);
+				if (!put_in_pack(to, part.get())) {
+					break;
+				}
+				next->modify_quantity(-static_cast<int>(need));
+				gone += need;
 				break;
 			}
 			Game_object_shared keep;
@@ -1847,9 +1873,9 @@ namespace LLM_agent {
 				from->add(next, true);
 				break;
 			}
-			++gone;
+			gone += q;
 		}
-		return "," + json_int("count", static_cast<int>(gone));
+		return "," + json_int("count", static_cast<int>(std::min(gone, asked)));
 	}
 
 
@@ -6087,7 +6113,7 @@ namespace LLM_agent {
 					giver->add(thing, true);
 					return "{\"ok\":false,\"error\":\"no room for it\"}";
 				}
-				return "{\"ok\":true,\"did\":\"give\"," + json_str("item", tname) + more_of(giver, taker, tname, ilow, some) + ","
+				return "{\"ok\":true,\"did\":\"give\"," + json_str("item", tname) + more_of(giver, taker, thing, some) + ","
 					   + json_str("from", person_name(giver)) + "," + json_str("to", taker == av ? "you" : person_name(taker)) + "}";
 			}
 			// Find the recipient (nearest matching person within reach). Party
@@ -6196,7 +6222,7 @@ namespace LLM_agent {
 				npc->add(item, false, true);
 			}
 			return "{\"ok\":true,\"did\":\"give\"," + json_str("item", inm)
-				   + (npc->get_party_id() >= 0 ? more_of(av, npc, inm, ilow, some) : "")
+				   + (npc->get_party_id() >= 0 && item->get_owner() ? more_of(av, npc, item, some) : "")
 				   + "," + json_str("to", tnm) + "}";
 		}
 
