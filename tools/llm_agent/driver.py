@@ -6409,6 +6409,15 @@ def _do_turn(args, window, ollama, exult, step, recent_positions, kb, session) -
         d = action.get("dir", "")
         session["last_bump"] = f"Your last move {d} was BLOCKED - something (a wall/obstacle) is that way." + _tip(" Try a different direction or use goto to route around it.")
         kb.record_action(f"bumped a wall moving {d}")
+    elif (isinstance(action, dict) and action.get("type") == "move"
+            and isinstance(result, dict) and result.get("walking") is False):
+        # The engine found no way to that tile at all (water, a drop, people
+        # standing in the only way): the move did nothing. It used to read as
+        # a plain "ok" with no word that we had not moved.
+        d = action.get("dir", "") or f"to ({result.get('tx')},{result.get('ty')})"
+        session["last_bump"] = (f"Your last move {d} went NOWHERE: there is no way to stand "
+                                "there from here (water, a drop, or someone in the only way).")
+        kb.record_action(f"could not move {d}")
     elif isinstance(result, dict) and result.get("ok") is False and result.get("error"):
         # Any failed action: show the game's own error next turn. Without this
         # a failed goto/move only logged "no progress", so the model never saw
