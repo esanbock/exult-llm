@@ -4950,6 +4950,7 @@ namespace LLM_agent {
 			Tile_coord dest(0, 0, at.tz);
 			bool have_dest = false;
 			bool tz_was_explicit = false;
+			bool to_person = false;    // a person stands ON dest: go beside them
 			if (get_int(action_json, "tx", tx) && get_int(action_json, "ty", ty)) {
 				// Accept an explicit target elevation (tz) if given, so the LLM
 				// can disambiguate levels (ground vs wall-top vs underground).
@@ -4982,6 +4983,7 @@ namespace LLM_agent {
 							best_d = d;
 							dest = nt;
 							have_dest = true;
+							to_person = true;
 						}
 					}
 					if (!have_dest) {
@@ -5039,7 +5041,11 @@ namespace LLM_agent {
 			// blocked at the current Z but a standable surface exists higher up,
 			// retarget to that Z so the pathfinder climbs. (If the LLM gave an
 			// explicit tz we TRUST it and skip this heuristic.)
-			if (!tz_was_explicit) {
+			// A person's own tile is blocked by the person, so the probe below
+			// climbed onto whatever was above: "goto Taylor" left the Avatar on
+			// the library table at height 6, where talk said Taylor was out of
+			// sight. Their height is right as it is; walk up beside them.
+			if (!tz_was_explicit && !to_person) {
 				Game_map* gmap = gwin->get_map();
 				Map_chunk* dchunk = gmap ? gmap->get_chunk(
 						dest.tx / c_tiles_per_chunk, dest.ty / c_tiles_per_chunk) : nullptr;
@@ -5068,7 +5074,7 @@ namespace LLM_agent {
 			}
 			long speed = 200;
 			get_int(action_json, "speed", speed);
-			if (agent_walk_to(av, dest, static_cast<int>(speed))) {
+			if (agent_walk_to(av, dest, static_cast<int>(speed), 0, to_person ? 1 : 0)) {
 				return "{\"ok\":true,\"did\":\"goto\"," + json_int("tx", dest.tx) + ","
 					   + json_int("ty", dest.ty) + "}";
 			}
