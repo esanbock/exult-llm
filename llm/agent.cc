@@ -1801,6 +1801,25 @@ namespace LLM_agent {
 	// name wins over a partial one.
 	// With spare_first, what lies in the pack goes before what is worn: "drop
 	// the chain armour" took it off the Avatar's back, the spare one stayed.
+	// A name without the count or article the game puts in front: "2 burst
+	// arrows" -> "burst arrows", "a garlic" -> "garlic". Lower case.
+	std::string bare_name(const std::string& name) {
+		std::string l = lower(name);
+		size_t      i = 0;
+		while (i < l.size() && std::isdigit(static_cast<unsigned char>(l[i]))) {
+			++i;
+		}
+		if (i > 0 && i < l.size() && l[i] == ' ') {
+			return l.substr(i + 1);
+		}
+		for (const char* art : {"a ", "an "}) {
+			if (l.rfind(art, 0) == 0) {
+				return l.substr(std::strlen(art));
+			}
+		}
+		return l;
+	}
+
 	Game_object* carried_item(Actor* who, const std::string& wanted, bool spare_first = false) {
 		Game_object*                        partial = nullptr;
 		Game_object*                        worn    = nullptr;
@@ -1816,7 +1835,7 @@ namespace LLM_agent {
 					if (!worn && !nm.empty() && nm.find(wanted) != std::string::npos) {
 						worn = inner;
 					}
-				} else if (nm == wanted) {
+				} else if (nm == wanted || bare_name(nm) == bare_name(wanted)) {
 					return inner;
 				} else if (!partial && !nm.empty() && nm.find(wanted) != std::string::npos) {
 					partial = inner;
@@ -6179,7 +6198,11 @@ namespace LLM_agent {
 			Container_game_object* pack = av->get_readied(backpack)
 					? av->get_readied(backpack)->as_container()
 					: nullptr;
-			Game_object* item = nullptr;
+			// The thing named exactly wins over one whose name only holds the
+			// word: "give arrows" handed over 8 burst arrows, which blow up
+			// among friends, while plain arrows were in the pack too.
+			Game_object* item    = nullptr;
+			Game_object* partial = nullptr;
 			if (pack) {
 				std::vector<Container_game_object*> stack{pack};
 				while (!stack.empty() && !item) {
@@ -6190,9 +6213,12 @@ namespace LLM_agent {
 					while ((inner = it.get_next()) != nullptr) {
 						std::string l = inner->get_name();
 						std::transform(l.begin(), l.end(), l.begin(), ::tolower);
-						if (!l.empty() && l.find(ilow) != std::string::npos) {
+						if (bare_name(l) == bare_name(ilow)) {
 							item = inner;
 							break;
+						}
+						if (!partial && !l.empty() && l.find(ilow) != std::string::npos) {
+							partial = inner;
 						}
 						if (Container_game_object* ic = inner->as_container()) {
 							stack.push_back(ic);
@@ -6201,7 +6227,11 @@ namespace LLM_agent {
 				}
 			}
 			if (!item) {
-				item = carried_item(av, ilow);    // In hand or quiver: bolts, say.
+				// In hand or quiver: bolts, say.
+				Game_object* const held = carried_item(av, ilow);
+				item = held && bare_name(held->get_name()) == bare_name(ilow) ? held
+					   : partial                                                ? partial
+																				: held;
 			}
 			if (!item) {
 				return not_carrying(gwin, json_escape(ilow));
