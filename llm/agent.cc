@@ -4204,6 +4204,27 @@ namespace LLM_agent {
 			return survey_land(av, x0, y0, w, h, seen);
 		}
 
+		if (type == "set_player_name") {
+			// One-time repair: a save whose hero is named "Avatar" cannot answer
+			// "by what name art thou called?" (Tseramed), because the name and
+			// the title are then one and the same reply. Sets NPC 0's own name.
+			Actor* av = gwin->get_main_actor();
+			string name;
+			if (!av || !get_string(action_json, "name", name)) {
+				return "{\"ok\":false,\"error\":\"set_player_name needs a name\"}";
+			}
+			const bool fine = !name.empty() && name.size() <= 15
+					&& std::all_of(name.begin(), name.end(), [](unsigned char c) {
+						   return std::isalpha(c) || c == ' ';
+					   });
+			if (!fine || lower(name) == "avatar") {
+				return "{\"ok\":false,\"error\":\"a name is 1-15 letters, and not 'Avatar'\"}";
+			}
+			const string was = av->get_npc_name();
+			av->set_npc_name(name.c_str());
+			return "{\"ok\":true,\"did\":\"set_player_name\",\"was\":\"" + json_escape(was)
+				   + "\",\"now\":\"" + json_escape(av->get_npc_name()) + "\"}";
+		}
 		if (type == "stats") {
 			int p[1] = {-1};
 			ActionStats(p);
